@@ -668,7 +668,7 @@ static int venc_set_properties(struct venus_inst *inst)
 	struct hfi_idr_period idrp;
 	struct hfi_quantization quant;
 	struct hfi_quantization_range quant_range;
-	struct hfi_quantization_range_v2 quant_range_v2;
+	struct hfi_quantization_range_v2 quant_range_v2 = {};
 	struct hfi_enable en;
 	struct hfi_ltr_mode ltr_mode;
 	struct hfi_intra_refresh intra_refresh = {};
