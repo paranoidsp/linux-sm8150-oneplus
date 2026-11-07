@@ -11,6 +11,7 @@
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
+#include <linux/soc/qcom/llcc-qcom.h>
 
 #include "core.h"
 #include "hfi_cmds.h"
@@ -477,6 +478,9 @@ static int venus_boot_core(struct venus_hfi_device *hdev)
 		mask_val = readl(wrapper_base + WRAPPER_INTR_MASK);
 		mask_val &= ~(WRAPPER_INTR_MASK_A2HWD_BASK_V6 |
 			      WRAPPER_INTR_MASK_A2HCPU_MASK);
+	} else if (IS_IRIS1(hdev->core)) {	/* SM8150 (IRIS1): downstream interrupt_init_vpu5 (A2HWD is bit 4 here) */
+		mask_val = readl(wrapper_base + WRAPPER_INTR_MASK);
+		mask_val &= ~(0x10 | WRAPPER_INTR_MASK_A2HCPU_MASK);
 	} else {
 		mask_val = WRAPPER_INTR_MASK_A2HVCODEC_MASK;
 	}
@@ -544,6 +548,13 @@ static int venus_run(struct venus_hfi_device *hdev)
 
 	writel(hdev->ifaceq_table.da, cpu_cs_base + UC_REGION_ADDR);
 	writel(SHARED_QSIZE, cpu_cs_base + UC_REGION_SIZE);
+	if (IS_IRIS1(hdev->core)) {	/* SM8150 (IRIS1): setup_dsp_uc_memmap_vpu5 + clock_config_on_enable_vpu5 */
+		writel(hdev->ifaceq_table.da, cpu_cs_base + 0x34);	/* HFI_DSP_QTBL_ADDR */
+		writel(hdev->ifaceq_table.da, cpu_cs_base + 0x38);	/* HFI_DSP_UC_REGION_ADDR */
+		writel(SHARED_QSIZE, cpu_cs_base + 0x3c);		/* HFI_DSP_UC_REGION_SIZE */
+		writel(0, hdev->core->wrapper_base + WRAPPER_CPU_CGC_DIS);
+		writel(0, hdev->core->wrapper_base + WRAPPER_CPU_CLOCK_CONFIG);
+	}
 	writel(hdev->ifaceq_table.da, cpu_cs_base + CPU_CS_SCIACMDARG2);
 	writel(0x01, cpu_cs_base + CPU_CS_SCIACMDARG1);
 	if (hdev->sfr.da)
@@ -943,6 +954,46 @@ static int venus_get_queue_size(struct venus_hfi_device *hdev,
 	return abs(qhdr->read_idx - qhdr->write_idx);
 }
 
+/* downstream __enable_subcaches + __set_subcaches (VPU5 = SM8150 IRIS1) */
+static void venus_iris1_set_syscache(struct venus_hfi_device *hdev)
+{
+	static const u32 uids[] = { LLCC_VIDSC0, LLCC_VIDSC1 };
+	struct device *dev = hdev->core->dev;
+	u32 buf[16] = { 0 };
+	struct hfi_sys_set_resource_pkt *pkt = (void *)buf;
+	u32 n = 0, i;
+	int ret;
+
+	for (i = 0; i < ARRAY_SIZE(uids); i++) {
+		struct llcc_slice_desc *d = llcc_slice_getd(uids[i]);
+
+		if (IS_ERR_OR_NULL(d)) {
+			dev_warn(dev, "llcc slice %u unavailable (%ld)\n", uids[i], PTR_ERR(d));
+			continue;
+		}
+		ret = llcc_slice_activate(d);
+		if (ret) {
+			dev_warn(dev, "llcc slice %u activate failed (%d)\n", uids[i], ret);
+			continue;
+		}
+		pkt->resource_data[1 + 2 * n] = llcc_get_slice_size(d);
+		pkt->resource_data[2 + 2 * n] = llcc_get_slice_id(d);
+		dev_dbg(dev, "syscache slice uid %u id %d size %zu KB\n", uids[i],
+			 llcc_get_slice_id(d), llcc_get_slice_size(d));
+		n++;
+	}
+	if (!n)
+		return;
+
+	pkt->hdr.size = sizeof(*pkt) + sizeof(u32) * (1 + 2 * n);
+	pkt->hdr.pkt_type = HFI_CMD_SYS_SET_RESOURCE;
+	pkt->resource_handle = 0x5ca1ab1e;
+	pkt->resource_type = 2;		/* HFI_RESOURCE_SYSCACHE */
+	pkt->resource_data[0] = n;
+	ret = venus_iface_cmdq_write(hdev, pkt, false);
+	dev_dbg(dev, "syscache set resource (%u slices) sent: %d\n", n, ret);
+}
+
 static int venus_sys_set_default_properties(struct venus_hfi_device *hdev)
 {
 	struct device *dev = hdev->core->dev;
@@ -971,6 +1022,9 @@ static int venus_sys_set_default_properties(struct venus_hfi_device *hdev)
 		if (ret)
 			dev_warn(dev, "setting ubwc config failed (%d)\n", ret);
 	}
+
+	if (IS_IRIS1(hdev->core))
+		venus_iris1_set_syscache(hdev);
 
 	return ret;
 }
@@ -1616,6 +1670,8 @@ static int venus_suspend_3xx(struct venus_core *core)
 				 1500, 100 * 1500);
 	if (ret) {
 		dev_err(dev, "wait for cpu and video core idle fail (%d)\n", ret);
+		if (IS_IRIS1(core))	/* like downstream, skip PC while busy (retried later) */
+			return -EBUSY;
 		return ret;
 	}
 

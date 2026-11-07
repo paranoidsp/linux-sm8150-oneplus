@@ -288,8 +288,19 @@ static int venc_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	format.fmt.pix_mp.height = orig_pixmp.height;
 	venc_try_fmt_common(inst, &format);
 
+	u32 prev_w = inst->width, prev_h = inst->height;
 	inst->width = format.fmt.pix_mp.width;
 	inst->height = format.fmt.pix_mp.height;
+	/* SM8150 (IRIS1): encode the requested size, not the 16-aligned buffer size (720 lines, not 736) */
+	if (IS_IRIS1(inst->core) && orig_pixmp.width && orig_pixmp.height) {
+		if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+			inst->width = min_t(u32, ALIGN(orig_pixmp.width, 2), inst->width);
+			inst->height = min_t(u32, ALIGN(orig_pixmp.height, 2), inst->height);
+		} else if (prev_w && prev_h) {
+			inst->width = prev_w;
+			inst->height = prev_h;
+		}
+	}
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
 		inst->fmt_out = fmt;
@@ -680,6 +691,15 @@ static int venc_set_properties(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
+	/* SM8150 (IRIS1): the firmware wants a work route before the encoder properties (downstream sends 2) */
+	if (IS_IRIS1(inst->core)) {
+		struct hfi_video_work_route wr = { .video_work_route = 2 };
+
+		ret = hfi_session_set_property(inst, HFI_PROPERTY_PARAM_WORK_ROUTE, &wr);
+		if (ret)
+			return ret;
+	}
+
 	ptype = HFI_PROPERTY_CONFIG_FRAME_RATE;
 	frate.buffer_type = HFI_BUFFER_OUTPUT;
 	frate.framerate = inst->fps * (1 << 16);
@@ -831,6 +851,9 @@ static int venc_set_properties(struct venus_inst *inst)
 	else if (ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CQ)
 		rate_control = HFI_RATE_CONTROL_CQ;
 
+	/* SM8150 (IRIS1): RATE_CONTROL = VBR_CFR hangs the firmware; CBR_CFR keeps the requested bitrate */
+	if (IS_IRIS1(inst->core) && rate_control == HFI_RATE_CONTROL_VBR_CFR)
+		rate_control = HFI_RATE_CONTROL_CBR_CFR;
 	ptype = HFI_PROPERTY_PARAM_VENC_RATE_CONTROL;
 	ret = hfi_session_set_property(inst, ptype, &rate_control);
 	if (ret)

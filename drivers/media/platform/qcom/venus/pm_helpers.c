@@ -59,7 +59,8 @@ static int core_clks_enable(struct venus_core *core)
 	}
 
 	for (i = 0; i < res->clks_num; i++) {
-		if (IS_V6(core) || (IS_V4(core) && is_lite(core))) {
+		/* SM8150 (IRIS1): the core clock has no rate after boot -> the ARM9 never ran */
+		if (IS_V6(core) || (IS_V4(core) && is_lite(core)) || IS_IRIS1(core)) {
 			ret = clk_set_rate(core->clks[i], freq);
 			if (ret)
 				goto err;
@@ -1034,6 +1035,14 @@ static int core_power_v4(struct venus_core *core, int on)
 				return ret;
 			}
 		}
+		/* SM8150 (IRIS1): power VCODEC0 + VCODEC1 (downstream 'vcodec' + 'cvp' supplies) BEFORE the AXI clocks -
+		 * enabling GCC_VIDEO_AXIC with them off stalled the bus */
+		if (IS_IRIS1(core) && core->pmdomains) {
+			unsigned int d;
+
+			for (d = 1; d < core->pmdomains->num_pds; d++)
+				pm_runtime_get_sync(core->pmdomains->pd_devs[d]);
+		}
 
 		ret = core_resets_reset(core);
 		if (ret) {
@@ -1043,6 +1052,12 @@ static int core_power_v4(struct venus_core *core, int on)
 		}
 
 		ret = core_clks_enable(core);
+		/* downstream runs vcodec_clk + cvp_clk with the core (encoder setup needs them) */
+		if (!ret && IS_IRIS1(core)) {
+			ret = vcodec_clks_enable(core, core->vcodec0_clks);
+			if (ret)
+				core_clks_disable(core);
+		}
 		if (ret < 0 && pmctrl)
 			pm_runtime_put_sync(pmctrl);
 	} else {
@@ -1050,9 +1065,18 @@ static int core_power_v4(struct venus_core *core, int on)
 		if (core->opp_pmdomain)
 			dev_pm_opp_set_rate(dev, 0);
 
+		if (IS_IRIS1(core))
+			vcodec_clks_disable(core, core->vcodec0_clks);
 		core_clks_disable(core);
 
 		ret = core_resets_reset(core);
+
+		if (IS_IRIS1(core) && core->pmdomains) {	/* SM8150_IRIS1 */
+			unsigned int d;
+
+			for (d = 1; d < core->pmdomains->num_pds; d++)
+				pm_runtime_put_sync(core->pmdomains->pd_devs[d]);
+		}
 
 		if (pmctrl)
 			pm_runtime_put_sync(pmctrl);

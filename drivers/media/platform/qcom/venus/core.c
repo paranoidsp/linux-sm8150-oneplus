@@ -949,6 +949,15 @@ static const struct venus_resources sc7180_res = {
 	.enc_nodename = "video-encoder",
 };
 
+/* SM8150_IRIS1 (Surface Duo): downstream qcom,allowed-clock-rates; bandwidth tables borrowed from SM8250 */
+static const struct freq_tbl sm8150_freq_table[] = {
+	{ 0, 533000000 },
+	{ 0, 444000000 },
+	{ 0, 365000000 },
+	{ 0, 338000000 },
+	{ 0, 240000000 },
+};
+
 static const struct freq_tbl sm8250_freq_table[] = {
 	{ 0, 444000000 },
 	{ 0, 366000000 },
@@ -1002,6 +1011,44 @@ static const struct venus_resources sm8250_res = {
 	.vmem_addr = 0,
 	.dma_mask = 0xe0000000 - 1,
 	.fwname = "qcom/vpu-1.0/venus.mbn",
+	.dec_nodename = "video-decoder",
+	.enc_nodename = "video-encoder",
+};
+
+static const struct venus_resources sm8150_res = {
+	.freq_tbl = sm8150_freq_table,
+	.freq_tbl_size = ARRAY_SIZE(sm8150_freq_table),
+	.bw_tbl_enc = sm8250_bw_table_enc,
+	.bw_tbl_enc_size = ARRAY_SIZE(sm8250_bw_table_enc),
+	.bw_tbl_dec = sm8250_bw_table_dec,
+	.bw_tbl_dec_size = ARRAY_SIZE(sm8250_bw_table_dec),
+	/* downstream enables all three GCC video AXI clocks before the firmware boots */
+	/* downstream msm_vidc order: axic, axi0, axi1, then core */
+	.clks = {"axic", "iface", "axi1", "core"},
+	.clks_num = 4,
+	/* downstream asserts/deasserts all four before the clocks: video_axi(c), core, axi0, axi1 */
+	.resets = { "axic", "core", "axi0", "axi1" },
+	.resets_num = 4,
+	/* downstream vcodec_clk (MVS0) + cvp_clk (MVS1) together */
+	.vcodec0_clks = { "vcodec0_core", "vcodec1_core" },
+	.vcodec_clks_num = 2,
+	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0", "vcodec1" },
+	.vcodec_pmdomains_num = 3,
+	.opp_pmdomain = (const char *[]) { "mx" },
+	.vcodec_num = 1,
+	.max_load = 7833600,
+	.hfi_version = HFI_VERSION_4XX,
+	.vpu_version = VPU_VERSION_IRIS1,
+	.vmem_id = VIDC_RESOURCE_NONE,
+	.vmem_size = 0,
+	.vmem_addr = 0,
+	.dma_mask = 0xe0000000 - 1,
+	/* content-protection ranges for TZ (downstream __protect_cp_mem); sdm845 values */
+	.cp_start = 0,
+	.cp_size = 0x25800000,	/* downstream venus_ns pool START */
+	.cp_nonpixel_start = 0x1000000,
+	.cp_nonpixel_size = 0x24800000,
+	.fwname = "qcom/sm8150/venus.mbn",	/* the Duo's DT sets firmware-name */
 	.dec_nodename = "video-decoder",
 	.enc_nodename = "video-encoder",
 };
@@ -1129,6 +1176,7 @@ static const struct of_device_id venus_dt_match[] = {
 	{ .compatible = "qcom,sdm660-venus", .data = &sdm660_res, },
 	{ .compatible = "qcom,sdm845-venus", .data = &sdm845_res, },
 	{ .compatible = "qcom,sdm845-venus-v2", .data = &sdm845_res_v2, },
+	{ .compatible = "qcom,sm8150-venus", .data = &sm8150_res, },	/* SM8150_IRIS1 */
 	{ .compatible = "qcom,sm8250-venus", .data = &sm8250_res, },
 	{ }
 };
