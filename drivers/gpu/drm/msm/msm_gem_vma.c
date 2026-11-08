@@ -382,9 +382,22 @@ msm_gem_vma_new(struct drm_gpuvm *gpuvm, struct drm_gem_object *obj,
 	if (vm->managed) {
 		BUG_ON(offset != 0);
 		BUG_ON(!obj);  /* NULL mappings not valid for kernel managed VM */
+		/*
+		 * Adreno a6xx fetches UBWC flag data in 64 KiB-aligned blocks: a
+		 * render target whose flag buffer starts mid-block makes the CCU
+		 * read below the buffer (iova = flag base rounded down to 64 KiB)
+		 * and fault. The same happens for small (4 KiB) render targets, so
+		 * align every object to 64 KiB where the range allows it.
+		 * Fixed-address ranges (e.g. the GMU icache at 0x4000) keep page
+		 * alignment.
+		 */
 		ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
-						obj->size, PAGE_SIZE, 0,
-						range_start, range_end, 0);
+						  obj->size, SZ_64K, 0,
+						  range_start, range_end, 0);
+		if (ret == -ENOSPC)
+			ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
+							  obj->size, PAGE_SIZE, 0,
+							  range_start, range_end, 0);
 
 		if (ret)
 			goto err_free_vma;
