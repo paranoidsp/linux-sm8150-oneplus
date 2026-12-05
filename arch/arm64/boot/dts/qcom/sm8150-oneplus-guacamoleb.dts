@@ -1,0 +1,568 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * HARDWARE-TESTED 2026-12-06 (agents/hw-op7/notes.md): touch (rmi4 S3706B), battery/charger
+ * (qcom_fg + qcom_smbx), modem remoteproc work. Wi-Fi: ath10k talks QMI but wlan_process crashes.
+ * Device tree for the OnePlus 7 (GM1901, guacamoleb).
+ * Compile-checked only (cpp + dtc against v7.0.0-sm8150).
+ *
+ * Derived from sm8150-oneplus-guacamole.dts (OnePlus 7 Pro) in
+ * https://gitlab.postmarketos.org/soc/qualcomm-sm8150/linux (tag v7.0.0-sm8150).
+ *
+ * VERIFIED from sources (see agents/research-op7/notes.md; K = OnePlusOSS
+ * android_kernel_oneplus_sm8150, branch oneplus/SM8150_R_10.0):
+ *   - Project 18857 = OnePlus 7 (K guacamoleb-overlay-pvt.dts:31-36).
+ *   - Touch is a Synaptics S3706 (RMI4 protocol, vendor driver is RMI4: PDT,
+ *     F01/F12/F34) on qupv3_se17_i2c = mainline i2c17, addr 0x20, IRQ tlmm 122,
+ *     reset tlmm 54, vdd = pm8150_l17 (3.0 V = vreg_l17a_3p0), gpio119 = 1.8 V
+ *     enable (K sm8150-oem.dtsi:430-454, guacamoleb.dtsi:177-227). The 7 Pro
+ *     Samsung s6sy761@48 is deleted for the 7 downstream.
+ *   - Memory map: K has no guacamoleb reserved-memory override, so the 7 Pro
+ *     map applies. Bootloader splash/fb at 0x9C000000 (K sm8150.dtsi:695-702,
+ *     same as the 7 Pro and 7T mainline dts). Ramoops at 0xA9800000, 0x400000
+ *     (K sm8150-oem.dtsi:1243, same as mainline hotdogb.dts).
+ *   - Panel is 1080x2340 (adb survey 2026-12-05), hence the framebuffer size.
+ *   - Binding properties checked against Documentation/devicetree/bindings/
+ *     input/syna,rmi4.yaml, regulator/fixed-regulator.yaml and
+ *     reserved-memory/ramoops.yaml in the v7.0.0-sm8150 tree. Property
+ *     choices mirror sdm845-oneplus-common.dtsi (OnePlus 6 RMI4 node).
+ *
+ * UNVERIFIED:
+ *   - That mainline rmi4 drives the S3706 (OnePlus-specific F51, possible
+ *     firmware/config expectations, F34 flash interface).
+ *   - touchscreen-x/y-mm are guesses (only used for scaling), as are the
+ *     reset/startup delays (copied from the OnePlus 6).
+ *   - Power-up order of gpio119 (1.8 V) vs reset gpio54 vs the 3.0 V rail.
+ *   - IRQ trigger: edge-falling copied from the OnePlus 6; downstream uses
+ *     flag 0x2008 on the IRQ gpio.
+ *   - Panel IC (Samsung S6E3FC2X01, inferred) and display via mdss: not
+ *     enabled here; simplefb only.
+ *   - Framebuffer base: 0x9C000000 is the downstream reservation, the XBL
+ *     "Display Reserved" value was not read (`strings xbl.img`).
+ *
+ * Pin handling: msm pinctrl is strict (one claimant per pin), so a pin cannot
+ * be both in a pinctrl mux state and requested as a gpio. gpio54 (reset) is
+ * held high by a gpio-hog, so tp_rst_active (which only muxes gpio54 to gpio
+ * and sets drive strength) is not referenced. gpio119 is requested by the
+ * regulator-fixed, so tp_1v8_active is not referenced either. tp_irq_active
+ * (gpio122 mux, input, no bias) is reused by the touchscreen.
+ * The rmi4 driver in this tree has no reset-gpios handling, although the
+ * binding lists it.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
+#include "sm8150-oneplus-common.dtsi"
+#include "sm8150-wcd9340.dtsi"
+
+/ {
+	model = "OnePlus 7";
+	compatible = "oneplus,guacamoleb", "oneplus,oneplus7", "qcom,sm8150";
+
+	/* Used by the OnePlus/QC ABL to select this dtb (stock SM8150 v2 base dtb uses the same ids) */
+	qcom,msm-id = <0x153 0x20000>;
+	qcom,board-id = <0 0>;
+
+	aliases {
+		display0 = &framebuffer0;
+		bluetooth0 = &bluetooth;
+		hsuart0 = &uart13;
+	};
+
+	/* gpio119: touchscreen 1.8 V rail enable (downstream tp_1v8_t0_active) */
+	ts_1p8_supply: regulator-ts-1p8 {
+		compatible = "regulator-fixed";
+		regulator-name = "ts_1p8_supply";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 119 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
+	battery: battery {
+		compatible = "simple-battery";
+		/* 3700 mAh; 4.35 V float ceiling below stock's 4.365 V. */
+		charge-full-design-microamp-hours = <3700000>;
+		energy-full-design-microwatt-hours = <14245000>;
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4350000>;
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		stdout-path = "display0";
+
+		framebuffer0: framebuffer@9C000000 {
+			compatible = "simple-framebuffer";
+			memory-region = <&fb_mem>;
+			reg = <0 0x9C000000 0 (1080 * 2340 * 4)>;
+			width = <1080>;
+			height = <2340>;
+			stride = <(1080 * 4)>;
+			format = "a8r8g8b8";
+			status = "okay";
+		};
+	};
+
+	reserved-memory {
+		fb_mem: memory@9c000000 {
+			no-map;
+			reg = <0 0x9C000000 0 0x2400000>;
+		};
+
+		ramoops: ramoops@a9800000 {
+			compatible = "ramoops";
+			reg = <0 0xa9800000 0 0x400000>;
+			record-size = <0x40000>;
+			console-size = <0x40000>;
+			ftrace-size = <0x40000>;
+			pmsg-size = <0x200000>;
+			ecc-size = <0>;
+		};
+	};
+};
+
+/*
+ * The OnePlus 7 modem.mdt has a zero-fill segment (paddr 0x968d1000, memsz
+ * 0x132f000) that ends at 0x97c00000, past the 0x9600000-byte region of
+ * the common dtsi (ends 0x97200000): "segment outside memory range", -22.
+ * Grow mpss_mem to cover it (overlaps the unused venus/slpi regions).
+ */
+&mpss_mem {
+	reg = <0x0 0x8dc00000 0x0 0xa000000>;
+};
+
+/* QUP wrapper 2 (i2c17 lives here) and its GPI DMA engine are disabled in sm8150.dtsi */
+&gpi_dma2 {
+	status = "okay";
+};
+
+&qupv3_id_2 {
+	status = "okay";
+};
+
+&pm8150b_fg {
+	status = "okay";
+	monitored-battery = <&battery>;
+	power-supplies = <&pm8150b_charger>;
+};
+
+&pm8150b_charger {
+	status = "okay";
+	monitored-battery = <&battery>;
+};
+
+&i2c17 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	/* Synaptics S3706 (RMI4 over I2C); downstream synaptics-s3706@20 */
+	touchscreen@20 {
+		compatible = "syna,rmi4-i2c";
+		reg = <0x20>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts-extended = <&tlmm 122 IRQ_TYPE_EDGE_FALLING>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&tp_irq_active>;
+
+		vdd-supply = <&vreg_l17a_3p0>;
+		vio-supply = <&ts_1p8_supply>;
+
+		syna,reset-delay-ms = <200>;
+		syna,startup-delay-ms = <200>;
+
+		rmi4-f01@1 {
+			reg = <0x01>;
+			syna,nosleep-mode = <1>;
+		};
+
+		rmi4-f12@12 {
+			reg = <0x12>;
+			/* GUESS: 6.41" 19.5:9 panel, only used for scaling */
+			touchscreen-x-mm = <68>;
+			touchscreen-y-mm = <148>;
+			syna,sensor-type = <1>;
+			syna,rezero-wait-ms = <200>;
+		};
+	};
+};
+
+&tlmm {
+	/* touch reset (downstream reset-gpio = tlmm 54): keep deasserted */
+	ts-reset-hog {
+		gpio-hog;
+		gpios = <54 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "ts-reset";
+	};
+};
+
+/* UNTESTED: reboot-mode magic values for `reboot bootloader` / `reboot recovery` */
+&pon {
+	mode-bootloader = <0x2>;
+	mode-recovery = <0x1>;
+};
+
+/* WCN3998 rails (from downstream icnss node, K sm8150.dtsi:3852-3855); without
+ * OP7 stock bdwlan.bin (as board.bin with generic board-2.bin* moved aside) +
+ * clk_ignore_unused pd_ignore_unused, wlan_process crashes on WCSS_WLAN1_GDSCR. */
+&wifi {
+	vdd-0.8-cx-mx-supply = <&vreg_l1a_0p75>;
+	vdd-1.8-xo-supply = <&vreg_l7a_1p8>;
+	vdd-1.3-rfa-supply = <&vreg_l2c_1p3>;
+	vdd-3.3-ch0-supply = <&vreg_l11c_3p3>;
+	vdd-3.3-ch1-supply = <&vreg_l10c_3p3>;
+};
+
+/* MPSS remoteproc (auto_boot=false on SM8150; started by guarded op7-modem-wifi.service
+ * after QRTR TFTP/RMTFS registration with recovery=disabled and download_mode=off). */
+&remoteproc_mpss {
+	status = "okay";
+};
+
+/*
+ * Display: MDSS/DPU + DSI0 + Samsung S6E3FC2X01 (AMS641RW) command-mode panel
+ * (display-research, UNTESTED on hardware).
+ * Downstream (OnePlusOSS android_kernel_oneplus_sm8150 R_10.0,
+ * dsi-panel-samsung_s6e3fc2x01.dtsi, sm8150-sde-display.dtsi, sm8150-oem.dtsi):
+ *   cmd mode, 4 lanes, 1080x2340@60, porches h 72/16/36 v 32/4/18, 68x145 mm,
+ *   DCS backlight 0..1023, reset tlmm 6, TE tlmm 8, POC enable tlmm 130,
+ *   vddio = pm8150 L14 (1.8 V); lab/ibb/vdd are deleted for OnePlus.
+ * Same DDIC, mode and init (a subset) as the OnePlus 6T (sdm845 fajita), so
+ * the mainline panel-samsung-s6e3fc2x01 driver is used as-is
+ * (CONFIG_DRM_PANEL_SAMSUNG_S6E3FC2X01=y).
+ * Downstream has no separate VCI rail: tlmm 130 (POC) is the only switched
+ * panel supply, so poc and vci both point at it (refcounted).
+ * Fallback: if this fails, the screen is dark (msm removes simpledrm when
+ * KMS binds); boot the previous dtb or add msm.modeset=0.
+ */
+/ {
+	panel_poc_1p8: regulator-panel-poc {
+		compatible = "regulator-fixed";
+		regulator-name = "panel_poc_1p8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 130 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		/* left on by the bootloader splash; keep it on until the panel takes it */
+		regulator-boot-on;
+		pinctrl-0 = <&panel_poc_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&mdss {
+	memory-region = <&fb_mem>;
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l3c_1p2>;
+	status = "okay";
+
+	display_panel: panel@0 {
+		compatible = "samsung,s6e3fc2x01-ams641rw", "samsung,s6e3fc2x01";
+		reg = <0>;
+
+		vddio-supply = <&vreg_l14a_1p8>;
+		vci-supply = <&panel_poc_1p8>;
+		poc-supply = <&panel_poc_1p8>;
+
+		reset-gpios = <&tlmm 6 GPIO_ACTIVE_LOW>;
+
+		pinctrl-0 = <&panel_default>;
+		pinctrl-1 = <&panel_sleep>;
+		pinctrl-names = "default", "sleep";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vdda_dsi_0_pll_0p9>;
+	status = "okay";
+};
+
+&tlmm {
+	panel_default: panel-default-state {
+		reset-pins {
+			pins = "gpio6";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		te-pins {
+			pins = "gpio8";
+			function = "mdp_vsync";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	panel_sleep: panel-sleep-state {
+		reset-pins {
+			pins = "gpio6";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		te-pins {
+			pins = "gpio8";
+			function = "mdp_vsync";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	panel_poc_default: panel-poc-default-state {
+		pins = "gpio130";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+};
+
+/*
+ * Adreno 640 GPU + GMU (HARDWARE-TESTED 2026-12-06: freedreno FD640, OpenGL ES 3.2,
+ * GMU fw v2.0.261). Needs firmware-qcom-adreno-a640 + firmware-qcom-adreno-a630-sqe
+ * for qcom/a640_gmu.bin + qcom/a630_sqe.fw, plus OEM a640_zap.mbn from vendor_b
+ * (linked by msm-firmware-loader via firmware-name prefix).
+ */
+&gmu {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8150/oneplus/guacamoleb/a640_zap.mbn";
+};
+
+/*
+ * Vendor TCSR boot-misc-detect register for hardware qcom,dload-mode clearing
+ * (OP7 TZ does not expose legacy SCM BOOT_SET_DLOAD_MODE; verified on 69eb678a + 13573c15).
+ */
+&soc {
+	tcsr_dload: syscon@1fd3000 {
+		compatible = "qcom,sm8150-tcsr", "syscon";
+		reg = <0x0 0x01fd3000 0x0 0x4>;
+	};
+};
+
+&scm {
+	qcom,dload-mode = <&tcsr_dload 0x0>;
+};
+
+/*
+ * WCN3998 Bluetooth over QUPv3 wrap2 SE3 (&uart13, gpio43..46).
+ * Firmware crbtfw21.tlv + crnv21.bin are exposed at /run/msm-firmware-loader/target/qca/
+ * from bluetooth_b/image/.
+ */
+&tlmm {
+	qup_uart13_default: qup-uart13-default-state {
+		pins = "gpio43", "gpio44", "gpio45", "gpio46";
+		function = "qup13";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	qup_uart13_sleep: qup-uart13-sleep-state {
+		pinmux {
+			pins = "gpio43", "gpio44", "gpio45", "gpio46";
+			function = "gpio";
+		};
+
+		pinconf-cts {
+			pins = "gpio43";
+			bias-pull-down;
+		};
+
+		pinconf-rts {
+			pins = "gpio44";
+			bias-pull-down;
+		};
+
+		pinconf-tx {
+			pins = "gpio45";
+			bias-pull-up;
+		};
+
+		pinconf-rx {
+			pins = "gpio46";
+			bias-pull-up;
+		};
+	};
+};
+
+&uart13 {
+	status = "okay";
+
+	/delete-property/ interrupts;
+	interrupts-extended = <&intc GIC_SPI 585 IRQ_TYPE_LEVEL_HIGH>,
+			      <&tlmm 46 IRQ_TYPE_EDGE_FALLING>;
+
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&qup_uart13_default>;
+	pinctrl-1 = <&qup_uart13_sleep>;
+
+	bluetooth: bluetooth {
+		compatible = "qcom,wcn3998-bt";
+		vddio-supply = <&vreg_l1a_0p75>;
+		vddxo-supply = <&vreg_l7a_1p8>;
+		vddrf-supply = <&vreg_l2c_1p3>;
+		vddch0-supply = <&vreg_l11c_3p3>;
+		max-speed = <3200000>;
+		firmware-name = "crnv21.bin", "crbtfw21.tlv";
+	};
+};
+
+/*
+ * Volume Up hardware key (OnePlusOSS sm8150-oem.dtsi:1191-1222, unanimous across
+ * mainline SM8150 boards). Volume Down is already handled by pon_resin in
+ * sm8150-oneplus-common.dtsi.
+ */
+/ {
+	gpio-keys {
+		compatible = "gpio-keys";
+		label = "gpio-keys";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&vol_up_n &vol_down_n>;
+
+		key-vol-up {
+			label = "Volume Up";
+			gpios = <&pm8150_gpios 6 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+
+		key-vol-down {
+			label = "Volume Down";
+			gpios = <&pm8150_gpios 7 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
+};
+
+&pm8150_gpios {
+	vol_up_n: vol-up-n-state {
+		pins = "gpio6";
+		function = "normal";
+		power-source = <1>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	vol_down_n: vol-down-n-state {
+		pins = "gpio7";
+		function = "normal";
+		power-source = <1>;
+		bias-pull-up;
+		input-enable;
+	};
+};
+
+/*
+ * Phase-1 ADSP remoteproc bring-up (adsp.mdt ELF span 0x8be00000..0x8dc00000
+ * verified exact fit for adsp_mem; auto_boot=true; requires name-matched
+ * op7-start-wifi.sh and stop-all op7-stop-wifi.sh).
+ */
+&remoteproc_adsp {
+	status = "okay";
+	firmware-name = "adsp.mdt";
+};
+
+/*
+ * Phase-2 Audio: WCD9340 over SLIMbus (internal microphones via SLIMBUS_0_TX).
+ */
+&wcd9340 {
+	reset-gpios = <&tlmm 143 GPIO_ACTIVE_HIGH>;
+	vdd-buck-sido-supply = <&vreg_s4a_1p8>;
+	vdd-buck-supply = <&vreg_s4a_1p8>;
+	vdd-tx-supply = <&vreg_s4a_1p8>;
+	vdd-rx-supply = <&vreg_s4a_1p8>;
+	vdd-io-supply = <&vreg_s4a_1p8>;
+
+	qcom,micbias1-microvolt = <2700000>;
+	qcom,micbias2-microvolt = <2700000>;
+	qcom,micbias3-microvolt = <1800000>;
+	qcom,micbias4-microvolt = <2700000>;
+};
+
+&q6asmdai {
+	dai@0 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+	};
+
+	dai@1 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
+	};
+};
+
+&sound {
+	compatible = "qcom,sm8150-sndcard";
+	model = "OnePlus 7";
+
+	audio-routing =
+		"RX_BIAS", "MCLK",
+		"AMIC1", "MIC BIAS1",
+		"AMIC2", "MIC BIAS2",
+		"AMIC3", "MIC BIAS3",
+		"AMIC4", "MIC BIAS1";
+
+	mm1-dai-link {
+		link-name = "MultiMedia1";
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		};
+	};
+
+	mm2-dai-link {
+		link-name = "MultiMedia2";
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	slimcap-dai-link {
+		link-name = "SLIM Capture 1";
+		cpu {
+			sound-dai = <&q6afedai SLIMBUS_0_TX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&wcd9340 1>;
+		};
+	};
+};
