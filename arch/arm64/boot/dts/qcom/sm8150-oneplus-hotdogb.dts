@@ -1,6 +1,24 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
+ * OnePlus 7T (HD1901/HD1903/..., hotdogb, sm8150).
+ * Derived from sm8150-oneplus-hotdogb.dts in
+ * https://gitlab.postmarketos.org/soc/qualcomm-sm8150/linux (tag v7.0.0-sm8150).
  * Copyright (c) 2020, The Linux Foundation. All rights reserved.
+ *
+ * Changes vs upstream (mobile-os project):
+ *   - root qcom,msm-id / qcom,board-id so the OnePlus ABL accepts the dtb on
+ *     `fastboot boot` (same ids as the OnePlus 7, see
+ *     devices/oneplus-7/README.md). VERIFY against the 7T stock boot.img dtb
+ *     section (unpack_bootimg + dtc, look at the SM8150 v2 base dtb) once the
+ *     phone is available: msm-id <0x153 0x20000>, board-id <0 0> are copied
+ *     from the OnePlus 7 and NOT yet confirmed for the 7T.
+ *   - &pon mode-bootloader / mode-recovery for `reboot bootloader` from Linux.
+ *     UNTESTED (values copied from the OnePlus 7 plan; not tried on hardware).
+ *   - compatible: upstream has the typo "oneplus,hotdobg". We list the correct
+ *     "oneplus,hotdogb" first and keep the typo'd string for anything that
+ *     matches on it.
+ * Upstream facts kept: no touchscreen node (screen of this unit is damaged
+ * anyway), ramoops at 0xa9800000, removed_region override at 0x89d00000.
  */
 
 /dts-v1/;
@@ -11,7 +29,11 @@
 
 / {
 	model = "OnePlus 7T";
-	compatible = "oneplus,hotdobg", "oneplus,oneplus7", "qcom,sm8150";
+	compatible = "oneplus,hotdogb", "oneplus,hotdobg", "oneplus,oneplus7", "qcom,sm8150";
+
+	/* VERIFY against 7T stock boot.img dtb (copied from the OnePlus 7) */
+	qcom,msm-id = <0x153 0x20000>;
+	qcom,board-id = <0 0>;
 
 	aliases {
 		display0 = &framebuffer0;
@@ -19,39 +41,39 @@
 
 	chosen {
 		#address-cells = <2>;
-        #size-cells = <2>;
-        ranges;
+		#size-cells = <2>;
+		ranges;
 		stdout-path = "display0";
 
 		/*
-         * hack: Use framebuffer setup by the bootloader for simplefb.
-         * the address is taken from the bootloader config (strings xbl.img | grep "Display Reserved")
-         */
-        framebuffer0: framebuffer@9C000000 {
-            compatible = "simple-framebuffer";
-            reg = <0 0x9C000000 0 (1080 * 2400 * 4)>;
-            width = <1080>;
-            height = <2400>;
-            stride = <(1080 * 4)>;
-            format = "a8r8g8b8";
-            status = "okay";
-
-        };
+		 * hack: Use framebuffer setup by the bootloader for simplefb.
+		 * the address is taken from the bootloader config (strings xbl.img | grep "Display Reserved")
+		 */
+		framebuffer0: framebuffer@9C000000 {
+			compatible = "simple-framebuffer";
+			reg = <0 0x9C000000 0 (1080 * 2400 * 4)>;
+			width = <1080>;
+			height = <2400>;
+			stride = <(1080 * 4)>;
+			format = "a8r8g8b8";
+			status = "okay";
+		};
 	};
 
 	reserved-memory {
-	// hack: Bootloader framebuffer memory region
-        fb_mem: memory@a1a10000 {
-            compatible = "removed-dma-pool";
-            no-map;
-            reg = <0 0x9C000000 0 (1080 * 2400 * 4)>;
-        };
+		/* hack: Bootloader framebuffer memory region */
+		fb_mem: memory@a1a10000 {
+			compatible = "removed-dma-pool";
+			no-map;
+			reg = <0 0x9C000000 0 (1080 * 2400 * 4)>;
+		};
 
 		removed_region: removed-region@89d00000 {
 			reg = <0x0 0x89d00000 0x0 0x1a00000>;
 			no-map;
 		};
-		ramoops: ramoops@0xA9800000 {
+
+		ramoops: ramoops@a9800000 {
 			compatible = "ramoops";
 			reg = <0 0xA9800000 0 0x400000>;
 			record-size = <0x40000>;
@@ -62,4 +84,15 @@
 			ecc-size = <0x0>;
 		};
 	};
+};
+
+/* UNTESTED: reboot-mode magic values for `reboot bootloader` / `reboot recovery` */
+&pon {
+	mode-bootloader = <0x2>;
+	mode-recovery = <0x1>;
+};
+
+&ufs_mem_hc {
+	/* HS-G4 lane errors stall storage I/O on the 7T. */
+	limit-hs-gear = <3>;
 };
