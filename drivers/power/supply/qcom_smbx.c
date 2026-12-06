@@ -199,6 +199,11 @@ enum smb_generation {
 
 /* pmi8998 registers represent current in increments of 1/40th of an amp */
 #define CURRENT_SCALE_FACTOR				25000
+/* pm8150b SMB5 FCC and USBIN ICL use 50 mA units. */
+#define SMB5_CURRENT_SCALE_FACTOR			50000
+#define SMB5_FV_MIN_UV					3600000
+#define SMB5_FV_MAX_UV					4790000
+#define SMB5_FV_STEP_UV					10000
 /* clang-format on */
 
 enum charger_status {
@@ -408,13 +413,18 @@ static int smb_get_prop_status(struct smb_chip *chip, int *val)
 	}
 }
 
+static unsigned int smb_current_scale(const struct smb_chip *chip)
+{
+	return chip->gen == SMB5 ? SMB5_CURRENT_SCALE_FACTOR : CURRENT_SCALE_FACTOR;
+}
+
 static inline int smb_get_current_limit(struct smb_chip *chip,
 					 unsigned int *val)
 {
 	int rc = regmap_read(chip->regmap, chip->base + ICL_STATUS(chip), val);
 
 	if (rc >= 0)
-		*val *= CURRENT_SCALE_FACTOR;
+		*val *= smb_current_scale(chip);
 	return rc;
 }
 
@@ -427,7 +437,7 @@ static int smb_set_current_limit(struct smb_chip *chip, unsigned int val)
 			"Can't set current limit higher than 4800000uA");
 		return -EINVAL;
 	}
-	val_raw = val / CURRENT_SCALE_FACTOR;
+	val_raw = val / smb_current_scale(chip);
 
 	return regmap_write(chip->regmap, chip->base + USBIN_CURRENT_LIMIT_CFG,
 			    val_raw);
@@ -726,6 +736,8 @@ static const struct power_supply_desc smb_psy_desc = {
 
 /* Init sequence derived from vendor downstream driver */
 static const struct smb_init_register smb5_init_seq[] = {
+	/* Keep charging disabled until the battery-specific limits are set. */
+	{ .addr = CHARGING_ENABLE_CMD, .mask = CHARGING_ENABLE_CMD_BIT, .val = 0 },
 	{ .addr = USBIN_CMD_IL, .mask = USBIN_SUSPEND_BIT, .val = 0 },
 	/*
 	 * By default configure us as an upstream facing port
@@ -762,10 +774,6 @@ static const struct smb_init_register smb5_init_seq[] = {
 	{ .addr = SMB5_CHARGE_RCHG_SOC_THRESHOLD_CFG_REG,
 	  .mask = SMB5_CHARGE_RCHG_SOC_THRESHOLD_CFG_MASK,
 	  .val = 250 },
-	/* Enable charging */
-	{ .addr = CHARGING_ENABLE_CMD,
-	  .mask = CHARGING_ENABLE_CMD_BIT,
-	  .val = CHARGING_ENABLE_CMD_BIT },
 	/* Enable BC1P2 auto Src detect */
 	{ .addr = USBIN_OPTIONS_1_CFG,
 	  .mask = AUTO_SRC_DETECT_BIT,
@@ -804,7 +812,7 @@ static const struct smb_init_register smb5_init_seq[] = {
 	 */
 	{ .addr = FAST_CHARGE_CURRENT_CFG,
 	  .mask = FAST_CHARGE_CURRENT_SETTING_MASK,
-	  .val = 1950000 / CURRENT_SCALE_FACTOR },
+	  .val = 1950000 / SMB5_CURRENT_SCALE_FACTOR },
 };
 
 /* Init sequence derived from vendor downstream driver */
@@ -1050,7 +1058,16 @@ static int smb_probe(struct platform_device *pdev)
 		return dev_err_probe(chip->dev, rc,
 				     "Failed to init status change work\n");
 
-	rc = (chip->batt_info->voltage_max_design_uv - 3487500) / 7500 + 1;
+	if (chip->gen == SMB5) {
+		int voltage_uv = chip->batt_info->voltage_max_design_uv;
+
+		if (voltage_uv < SMB5_FV_MIN_UV || voltage_uv > SMB5_FV_MAX_UV)
+			return dev_err_probe(chip->dev, -EINVAL,
+					     "Invalid SMB5 battery voltage limit: %d uV\n", voltage_uv);
+		rc = (voltage_uv - SMB5_FV_MIN_UV) / SMB5_FV_STEP_UV;
+	} else {
+		rc = (chip->batt_info->voltage_max_design_uv - 3487500) / 7500 + 1;
+	}
 	rc = regmap_update_bits(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG,
 				FLOAT_VOLTAGE_SETTING_MASK, rc);
 	if (rc < 0)
@@ -1090,7 +1107,7 @@ static int smb_probe(struct platform_device *pdev)
 	 * reporting.
 	 */
 	rc = regmap_write(chip->regmap, chip->base + FAST_CHARGE_CURRENT_CFG,
-			  1950000 / CURRENT_SCALE_FACTOR);
+			  1950000 / smb_current_scale(chip));
 	if (rc < 0)
 		return dev_err_probe(chip->dev, rc,
 				     "Couldn't write fast charge current cfg");
@@ -1100,6 +1117,17 @@ static int smb_probe(struct platform_device *pdev)
 	if (rc < 0)
 		return dev_err_probe(chip->dev, rc,
 				     "Couldn't write fast AICL rerun time");
+
+	if (chip->gen == SMB5) {
+		rc = smb_set_current_limit(chip, SDP_CURRENT_UA);
+		if (rc < 0)
+			return dev_err_probe(chip->dev, rc, "Couldn't set initial USB current limit\n");
+
+		rc = regmap_update_bits(chip->regmap, chip->base + CHARGING_ENABLE_CMD,
+					CHARGING_ENABLE_CMD_BIT, CHARGING_ENABLE_CMD_BIT);
+		if (rc < 0)
+			return dev_err_probe(chip->dev, rc, "Couldn't enable charging\n");
+	}
 
 	/* Initialise charger state */
 	schedule_delayed_work(&chip->status_change_work, 0);
