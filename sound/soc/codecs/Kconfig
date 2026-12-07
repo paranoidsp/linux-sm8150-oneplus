@@ -2233,6 +2233,14 @@ config SND_SOC_TDA7419
 	depends on I2C
 	select REGMAP_I2C
 
+config SND_SOC_TFA98XX
+	tristate "NXP TFA98xx (TFA2) Smart Amplifier"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Enable support for NXP (now Goodix) TFA98xx (TFA2) smart amplifiers
+	  such as TFA9894. Downstream driver ported for Linux 7.0.
+
 config SND_SOC_TFA9872
 	tristate "NXP Semiconductors TFA9872 amplifier"
 	depends on I2C
