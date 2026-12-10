@@ -246,6 +246,10 @@ static int qcom_wdt_get_bootstatus(struct device *dev, struct qcom_wdt *wdt,
 	return 0;
 }
 
+static bool early_arm;
+module_param(early_arm, bool, 0444);
+MODULE_PARM_DESC(early_arm, "Arm the watchdog at probe even if the bootloader left it stopped, so the kernel pets it until userspace opens it (see watchdog.open_timeout)");
+
 static int qcom_wdt_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -348,7 +352,7 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 	 * might use different ones and set running bit
 	 * to inform the WDT subsystem to ping the WDT
 	 */
-	if (qcom_wdt_is_running(&wdt->wdd)) {
+	if (qcom_wdt_is_running(&wdt->wdd) || early_arm) {
 		qcom_wdt_start(&wdt->wdd);
 		set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
 	}
