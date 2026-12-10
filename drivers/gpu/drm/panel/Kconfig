@@ -1097,6 +1097,17 @@ config DRM_PANEL_SAMSUNG_S6E8FC0
 	    M1906F9 (M1906F9SH or M1906F9SI), 6.09 inch 720x1560, found
 	    in the Xiaomi Mi A3 smartphone (xiaomi-laurel).
 
+config DRM_PANEL_SAMSUNG_SOFEF03F_M
+	tristate "Samsung SOFEF03F-M AMOLED panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_HELPER
+	select DRM_DISPLAY_DSC_HELPER
+	help
+	  Enable support for the Samsung SOFEF03F-M 1080x2400 command-mode
+	  DSC AMOLED panel used by the OnePlus 7T.
+
 config DRM_PANEL_SAMSUNG_SOFEF00
 	tristate "Samsung SOFEF00 DSI panel controller"
 	depends on GPIOLIB

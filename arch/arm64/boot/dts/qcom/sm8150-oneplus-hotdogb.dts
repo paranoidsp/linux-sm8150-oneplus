@@ -6,37 +6,49 @@
  * Copyright (c) 2020, The Linux Foundation. All rights reserved.
  *
  * Changes vs upstream (mobile-os project):
- *   - root qcom,msm-id / qcom,board-id so the OnePlus ABL accepts the dtb on
- *     `fastboot boot` (same ids as the OnePlus 7, see
- *     devices/oneplus-7/README.md). VERIFY against the 7T stock boot.img dtb
- *     section (unpack_bootimg + dtc, look at the SM8150 v2 base dtb) once the
- *     phone is available: msm-id <0x153 0x20000>, board-id <0 0> are copied
- *     from the OnePlus 7 and NOT yet confirmed for the 7T.
- *   - &pon mode-bootloader / mode-recovery for `reboot bootloader` from Linux.
- *     UNTESTED (values copied from the OnePlus 7 plan; not tried on hardware).
+ *   - Root IDs match the stock HD1901 DTB and the tested P60 boot image.
+ *   - &pon mode-bootloader / mode-recovery for reboot-mode support.
  *   - compatible: upstream has the typo "oneplus,hotdobg". We list the correct
  *     "oneplus,hotdogb" first and keep the typo'd string for anything that
  *     matches on it.
- * Upstream facts kept: no touchscreen node (screen of this unit is damaged
- * anyway), ramoops at 0xa9800000, removed_region override at 0x89d00000.
+ *   - Touch and power from the stock sources in agents/op7t-dts-prep/notes.md.
  */
 
 /dts-v1/;
 
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
 #include "sm8150-oneplus-common.dtsi"
 
 / {
 	model = "OnePlus 7T";
 	compatible = "oneplus,hotdogb", "oneplus,hotdobg", "oneplus,oneplus7", "qcom,sm8150";
 
-	/* VERIFY against 7T stock boot.img dtb (copied from the OnePlus 7) */
 	qcom,msm-id = <0x153 0x20000>;
 	qcom,board-id = <0 0>;
 
 	aliases {
 		display0 = &framebuffer0;
+	};
+
+	ts_1p8_supply: regulator-ts-1p8 {
+		compatible = "regulator-fixed";
+		regulator-name = "ts_1p8_supply";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 119 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <3800000>;
+		energy-full-design-microwatt-hours = <14630000>;
+		voltage-min-design-microvolt = <3400000>;
+		/* Conservative ceiling for the SMB5 charger pending hardware validation. */
+		voltage-max-design-microvolt = <4350000>;
 	};
 
 	chosen {
@@ -86,10 +98,159 @@
 	};
 };
 
-/* UNTESTED: reboot-mode magic values for `reboot bootloader` / `reboot recovery` */
+&gpi_dma1 {
+	status = "okay";
+};
+
+&gpi_dma2 {
+	status = "okay";
+};
+
+&qupv3_id_2 {
+	status = "okay";
+};
+
+&i2c8 {
+	status = "okay";
+	clock-frequency = <100000>;
+
+	fuel-gauge@55 {
+		compatible = "ti,bq27541";
+		reg = <0x55>;
+		monitored-battery = <&battery>;
+		power-supplies = <&pm8150b_charger>;
+	};
+};
+
+&i2c17 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	/* Synaptics S3706 on HD1901. */
+	touchscreen@20 {
+		compatible = "syna,rmi4-i2c";
+		reg = <0x20>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts-extended = <&tlmm 122 IRQ_TYPE_EDGE_FALLING>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&tp_irq_active>;
+		vdd-supply = <&vreg_l17a_3p0>;
+		vio-supply = <&ts_1p8_supply>;
+		syna,reset-delay-ms = <200>;
+		syna,startup-delay-ms = <200>;
+
+		rmi4-f01@1 {
+			reg = <0x01>;
+			syna,nosleep-mode = <1>;
+		};
+
+		rmi4-f12@12 {
+			reg = <0x12>;
+			syna,sensor-type = <1>;
+			syna,rezero-wait-ms = <200>;
+		};
+	};
+};
+
+&pm8150b_charger {
+	status = "okay";
+	monitored-battery = <&battery>;
+};
+
+&tlmm {
+	/* HD1901 uses GPIO 80, whereas GM1901 uses GPIO 54. */
+	ts-reset-hog {
+		gpio-hog;
+		gpios = <80 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "ts-reset";
+	};
+};
+
 &pon {
 	mode-bootloader = <0x2>;
 	mode-recovery = <0x1>;
+};
+
+/* Leave MPSS offline during native display bring-up. */
+&remoteproc_mpss {
+	status = "disabled";
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l3c_1p2>;
+	status = "okay";
+
+	panel@0 {
+		compatible = "samsung,sofef03f-m";
+		reg = <0>;
+
+		vddio-supply = <&vreg_l14a_1p8>;
+		poc-gpios = <&tlmm 130 GPIO_ACTIVE_HIGH>;
+		vddd-gpios = <&tlmm 120 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 6 GPIO_ACTIVE_LOW>;
+
+		pinctrl-0 = <&panel_default>;
+		pinctrl-names = "default";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vdda_dsi_0_pll_0p9>;
+	status = "okay";
+};
+
+&tlmm {
+	panel_default: panel-default-state {
+		reset-pins {
+			pins = "gpio6";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		te-pins {
+			pins = "gpio8";
+			function = "mdp_vsync";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		power-pins {
+			pins = "gpio120", "gpio130";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+};
+
+&gmu {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8150/oneplus/hotdogb/a640_zap.mbn";
 };
 
 &ufs_mem_hc {
