@@ -1003,4 +1003,25 @@ config INPUT_STPMIC1_ONKEY
 	  To compile this driver as a module, choose M here: the
 	  module will be called stpmic1_onkey.
 
+config INPUT_QCOM_SPMI_HAPTICS
+	tristate "Qualcomm PM8150B SPMI Haptics support"
+	depends on MFD_SPMI_PMIC || COMPILE_TEST
+	select INPUT_FF_MEMLESS
+	help
+	  Say Y here to enable support for the Qualcomm PM8150B SPMI LRA
+	  haptics driver.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called qcom-spmi-haptics.
+
+config INPUT_MXM1120_ALERT_SLIDER
+	tristate "MagnaChip MXM1120 Dual-Hall 3-Position Alert Slider"
+	depends on I2C && OF
+	help
+	  Say Y here to enable support for the dual-Hall MXM1120 3-position
+	  alert slider found on OnePlus 7 series phones.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called mxm1120-alert-slider.
+
 endif
