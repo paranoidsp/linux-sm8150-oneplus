@@ -276,6 +276,28 @@ config VIDEO_IMX412
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx412.
 
+config VIDEO_IMX586
+	tristate "Sony IMX586 sensor support"
+	depends on OF_GPIO
+	help
+	  This is a Video4Linux2 sensor driver for the Sony IMX586
+	  48 megapixel camera sensor. It supports raw Bayer capture,
+	  exposure and analogue gain controls over a MIPI C-PHY link.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called imx586.
+
+config VIDEO_IMX471
+	tristate "Sony IMX471 sensor support"
+	depends on OF_GPIO
+	help
+	  This is a Video4Linux2 sensor driver for the Sony IMX471
+	  front camera sensor. It supports raw Bayer capture, exposure
+	  and analogue gain controls over a four-lane MIPI D-PHY link.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called imx471.
+
 config VIDEO_IMX415
 	tristate "Sony IMX415 sensor support"
 	depends on OF_GPIO
