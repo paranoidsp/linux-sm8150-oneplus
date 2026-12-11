@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-3-Clause
+/* Camera subsystem and sensors for the OnePlus 7/7T (see docs/problems/2026-12-11-sm8150-camera-bringup.md) */
+
+
+&camss {
+	/*
+	 * SM8150 uses the eight IFE streams encoded by 0x0840/0x0620.
+	 * List them explicitly so the SMMU does not allocate overlapping SMRs.
+	 */
+	iommus = <&apps_smmu 0x0840 0>, <&apps_smmu 0x0860 0>,
+		 <&apps_smmu 0x0a40 0>, <&apps_smmu 0x0a60 0>,
+		 <&apps_smmu 0x0c40 0>, <&apps_smmu 0x0c60 0>,
+		 <&apps_smmu 0x0e40 0>, <&apps_smmu 0x0e60 0>;
+
+	vdda-phy-supply = <&vreg_l5a_0p875>;
+	vdda-pll-supply = <&vreg_l3c_1p2>;
+};
+
+/*
+ * The camera clocks (CSID 600 MHz, IFE) need more than the low_svs MMCX level
+ * the camcc node requests. The camera only worked while the display held MMCX
+ * at svs; with the display off the CSID reset times out (version reads 0).
+ */
+&camcc {
+	required-opps = <&rpmhpd_opp_svs>;
+};
+
+/*
+ * Opt-in rear IMX586 experiment for OnePlus 7 (guacamoleb).
+ * Routing and power votes from the GM1901 OxygenOS 11 DTBO entry 28.
+ * Sensor mode and sequencing adapted from Robin Snyders' Hotdog port.
+ */
+
+#include <dt-bindings/clock/qcom,sm8150-camcc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/media/video-interfaces.h>
+
+&{/} {
+	guacamoleb_cam_rear_vdig: regulator-camera-rear-vdig {
+		compatible = "regulator-fixed";
+		regulator-name = "camera-rear-vdig";
+		regulator-min-microvolt = <1352000>;
+		regulator-max-microvolt = <1352000>;
+		vin-supply = <&vreg_s8c_1p3>;
+		gpio = <&tlmm 24 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&guacamoleb_cam_rear_vdig_pin>;
+	};
+};
+
+&tlmm {
+	guacamoleb_cam_rear_vdig_pin: guacamoleb-cam-rear-vdig-state {
+		pins = "gpio24";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	guacamoleb_cam_mclk1: guacamoleb-cam-mclk1-state {
+		pins = "gpio14";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	guacamoleb_cam_rear_ctrl: guacamoleb-cam-rear-control-state {
+		pins = "gpio11", "gpio25", "gpio29", "gpio30";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c1 {
+	camera@1a {
+		compatible = "sony,imx586";
+		reg = <0x1a>;
+		orientation = <1>;
+		rotation = <90>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		vio-supply = <&vreg_l1c_1p8>;
+		vana-supply = <&vreg_bob>;
+		vdig-supply = <&guacamoleb_cam_rear_vdig>;
+
+		reset-gpios = <&tlmm 30 GPIO_ACTIVE_LOW>;
+		vana-enable-gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
+		custom1-gpios = <&tlmm 29 GPIO_ACTIVE_HIGH>;
+		custom2-gpios = <&tlmm 25 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&guacamoleb_cam_mclk1>, <&guacamoleb_cam_rear_ctrl>;
+
+		port {
+			guacamoleb_imx586_out: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <698395833>;
+				remote-endpoint = <&guacamoleb_csiphy1_in>;
+			};
+		};
+	};
+};
+
+&camss {
+	status = "okay";
+
+	ports {
+		port@1 {
+			reg = <1>;
+
+			guacamoleb_csiphy1_in: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&guacamoleb_imx586_out>;
+			};
+		};
+	};
+};
+
+/*
+ * Opt-in front IMX471 experiment for OnePlus 7 (guacamoleb).
+ * Routing and power votes from the GM1901 OxygenOS 11 DTBO entry 28.
+ * Sensor mode adapted from Robin Snyders' Hotdog port.
+ */
+
+#include <dt-bindings/clock/qcom,sm8150-camcc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/media/video-interfaces.h>
+
+&{/} {
+	guacamoleb_cam_front_vdig: regulator-camera-front-vdig {
+		compatible = "regulator-fixed";
+		regulator-name = "camera-front-vdig";
+		regulator-min-microvolt = <1352000>;
+		regulator-max-microvolt = <1352000>;
+		vin-supply = <&vreg_s8c_1p3>;
+		gpio = <&pm8150l_gpios 1 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&guacamoleb_cam_front_vdig_pin>;
+	};
+};
+
+&tlmm {
+	guacamoleb_cam_mclk2: guacamoleb-cam-mclk2-state {
+		pins = "gpio15";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	guacamoleb_cam_front_reset: guacamoleb-cam-front-reset-state {
+		pins = "gpio12";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&pm8150l_gpios {
+	guacamoleb_cam_front_vdig_pin: guacamoleb-cam-front-vdig-state {
+		pins = "gpio1";
+		function = "normal";
+		bias-disable;
+		power-source = <0>;
+		input-disable;
+	};
+
+	guacamoleb_cam_front_vana: guacamoleb-cam-front-vana-state {
+		pins = "gpio12";
+		function = "normal";
+		bias-disable;
+		power-source = <0>;
+		output-low;
+		input-disable;
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c0 {
+	camera@10 {
+		compatible = "sony,imx471";
+		reg = <0x10>;
+		orientation = <0>;
+		rotation = <90>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		vio-supply = <&vreg_l1c_1p8>;
+		vana-supply = <&vreg_bob>;
+		vdig-supply = <&guacamoleb_cam_front_vdig>;
+
+		reset-gpios = <&tlmm 12 GPIO_ACTIVE_LOW>;
+		vana-enable-gpios = <&pm8150l_gpios 12 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&guacamoleb_cam_mclk2>, <&guacamoleb_cam_front_reset>,
+			    <&guacamoleb_cam_front_vana>;
+
+		port {
+			guacamoleb_imx471_out: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <0 1 2 3>;
+				link-frequencies = /bits/ 64 <525262500>;
+				remote-endpoint = <&guacamoleb_csiphy2_in>;
+			};
+		};
+	};
+};
+
+&camss {
+	status = "okay";
+
+	ports {
+		port@2 {
+			reg = <2>;
+
+			guacamoleb_csiphy2_in: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&guacamoleb_imx471_out>;
+			};
+		};
+	};
+};
