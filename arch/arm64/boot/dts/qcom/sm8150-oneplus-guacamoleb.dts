@@ -582,3 +582,5 @@
 		};
 	};
 };
+
+#include "sm8150-oneplus-guacamoleb-camera.dtsi"
