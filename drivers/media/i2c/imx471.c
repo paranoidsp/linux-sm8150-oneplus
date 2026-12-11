@@ -130,6 +130,8 @@ struct imx471_mode {
  * @cur_mode: Pointer to current selected sensor mode
  * @mutex: Mutex for serializing sensor controls
  */
+#define IMX471_MIN_OFF_MS	2000
+
 struct imx471 {
 	struct device *dev;
 	struct i2c_client *client;
@@ -139,6 +141,7 @@ struct imx471 {
 	struct gpio_desc *vana_enable_gpio;
 	struct clk *inclk;
 	struct regulator *vana;
+	ktime_t last_off;
 	struct regulator *vdig;
 	struct regulator *vio;
 	struct v4l2_ctrl_handler ctrl_handler;
@@ -402,11 +405,18 @@ static int imx471_write_reg(struct imx471 *imx471, u16 reg, u32 len, u32 val)
 static int imx471_write_regs(struct imx471 *imx471,
 			     const struct imx471_reg *regs, u32 len)
 {
-	unsigned int i;
+	unsigned int i, try;
 	int ret;
 
 	for (i = 0; i < len; i++) {
-		ret = imx471_write_reg(imx471, regs[i].address, 1, regs[i].val);
+		/* the first CCI transfer after a quick reopen can time out; retry */
+		for (try = 0; try < 3; try++) {
+			ret = imx471_write_reg(imx471, regs[i].address, 1, regs[i].val);
+			if (!ret)
+				break;
+			dev_dbg(imx471->dev, "write 0x%04x failed (%d), retry\n", regs[i].address, ret);
+			usleep_range(5000, 6000);
+		}
 		if (ret)
 			return ret;
 	}
@@ -977,6 +987,11 @@ static int imx471_power_on(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct imx471 *imx471 = to_imx471(sd);
 	int ret;
+	s64 off_ms = ktime_ms_delta(ktime_get(), imx471->last_off);
+
+	/* power returning within about a second of its removal leaves the sensor unresponsive on CCI */
+	if (imx471->last_off && off_ms < IMX471_MIN_OFF_MS)
+		msleep(IMX471_MIN_OFF_MS - off_ms);
 
 	ret = regulator_set_voltage(imx471->vana, IMX471_VANA_MIN_UV,
 				    IMX471_VANA_MAX_UV);
@@ -995,6 +1010,7 @@ static int imx471_power_on(struct device *dev)
 	if (ret)
 		goto error_vio;
 
+	/* the module's external analogue gate must come up before VDIG */
 	gpiod_set_value_cansleep(imx471->vana_enable_gpio, 1);
 	usleep_range(5000, 6000);
 
@@ -1042,14 +1058,21 @@ static int imx471_power_off(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct imx471 *imx471 = to_imx471(sd);
 
-	clk_disable_unprepare(imx471->inclk);
 	gpiod_set_value_cansleep(imx471->reset_gpio, 1);
+	usleep_range(1000, 2000);
+	clk_disable_unprepare(imx471->inclk);
+	usleep_range(1000, 2000);
+	regulator_disable(imx471->vio);
+	usleep_range(1000, 2000);
 	regulator_disable(imx471->vdig);
+	usleep_range(1000, 2000);
 	gpiod_set_value_cansleep(imx471->vana_enable_gpio, 0);
 	regulator_disable(imx471->vana);
-	regulator_disable(imx471->vio);
+	usleep_range(1000, 2000);
 	regulator_set_load(imx471->vdig, 0);
 	regulator_set_voltage(imx471->vana, 0, IMX471_VANA_MAX_UV);
+
+	imx471->last_off = ktime_get();
 
 	return 0;
 }
