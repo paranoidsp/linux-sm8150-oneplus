@@ -790,6 +790,18 @@
 			no-map;
 		};
 
+		/*
+		 * FastRPC remote heap (as sdm845.dtsi): the SLPI sensors PD
+		 * allocates its message buffers from here.
+		 */
+		fastrpc_mem: fastrpc {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x1000000>;
+			reusable;
+		};
+
 		qseecom_mem: memory@9e400000 {
 			reg = <0x0 0x9e400000 0x0 0x1400000>;
 			no-map;
@@ -2277,6 +2289,9 @@
 					qcom,glink-channels = "fastrpcglink-apps-dsp";
 					label = "sdsp";
 					qcom,non-secure-domain;
+					memory-region = <&fastrpc_mem>;
+					qcom,vmids = <QCOM_SCM_VMID_HLOS QCOM_SCM_VMID_MSS_MSA
+						      QCOM_SCM_VMID_SSC_Q6 QCOM_SCM_VMID_ADSP_Q6>;
 					#address-cells = <1>;
 					#size-cells = <0>;
 
