@@ -178,6 +178,22 @@
 	status = "disabled";
 };
 
+/*
+ * IPA v4.1 (modem data path). The stock modem waits for the AP to load and
+ * authenticate the GSI firmware (TZ PAS 15) and never raises the IPA
+ * setup-ready smp2p bit otherwise. The firmware is the phone's own
+ * vendor /firmware/ipa_fws.{mdt,b00..b04}, linked or installed as
+ * /lib/firmware/qcom/sm8150/ipa_fws.* (see docs/problems/2026-12-12-mobile-data-ipa.md).
+ * Its ELF is linked at paddr 0, so ipa_fw_mem only has to be a free no-map hole.
+ * Load ipa.ko by hand BEFORE starting the modem (autoload is blacklisted).
+ */
+&ipa {
+	qcom,gsi-loader = "self";
+	memory-region = <&ipa_fw_mem>;
+	firmware-name = "qcom/sm8150/ipa_fws.mdt";
+	status = "okay";
+};
+
 &mdss {
 	status = "okay";
 };
