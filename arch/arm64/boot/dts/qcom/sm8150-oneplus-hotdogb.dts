@@ -273,3 +273,5 @@
 	/* HS-G4 lane errors stall storage I/O on the 7T. */
 	limit-hs-gear = <3>;
 };
+
+#include "sm8150-oneplus-hotdogb-camera.dtsi"
