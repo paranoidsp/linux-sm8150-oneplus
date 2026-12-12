@@ -5,6 +5,7 @@
 #include <linux/limits.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <sound/pcm_params.h>
 #include <sound/soc.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <dt-bindings/sound/qcom,q6voice.h>
@@ -52,7 +53,19 @@ static void q6voice_dai_shutdown(struct snd_pcm_substream *substream,
 	q6voice_stop(v, path, substream->stream);
 }
 
+static int q6voice_dai_hw_params(struct snd_pcm_substream *substream,
+				 struct snd_pcm_hw_params *params,
+				 struct snd_soc_dai *dai)
+{
+	/* No audio data passes through this PCM; the format only has to be one the back end accepts. */
+	dev_info(dai->dev, "%s %s: %u Hz, %u ch, width %u\n", dai->driver->name,
+		 substream->stream == SNDRV_PCM_STREAM_CAPTURE ? "capture" : "playback",
+		 params_rate(params), params_channels(params), params_width(params));
+	return 0;
+}
+
 static const struct snd_soc_dai_ops q6voice_dai_ops = {
+	.hw_params = q6voice_dai_hw_params,
 	.startup = q6voice_dai_startup,
 	.shutdown = q6voice_dai_shutdown,
 };
@@ -88,11 +101,11 @@ static struct snd_soc_dai_driver q6voice_dais[] = {
 		.playback = {
 			.stream_name =	"VOICEMMODE1 Playback",
 			.formats =	SNDRV_PCM_FMTBIT_S16_LE,
-			.rates =	SNDRV_PCM_RATE_8000,
+			.rates =	SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_48000,
 			.rate_min =	8000,
-			.rate_max =	8000,
+			.rate_max =	48000,
 			.channels_min =	1,
-			.channels_max =	1,
+			.channels_max =	2,
 		},
 		.capture = {
 			.stream_name =	"VOICEMMODE1 Capture",
