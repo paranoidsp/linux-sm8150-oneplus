@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-3-Clause
+/* Camera subsystem and sensors for the OnePlus 7/7T (see docs/problems/2026-12-11-sm8150-camera-bringup.md) */
+
+
+&camss {
+	/*
+	 * SM8150 uses the eight IFE streams encoded by 0x0840/0x0620.
+	 * List them explicitly so the SMMU does not allocate overlapping SMRs.
+	 */
+	iommus = <&apps_smmu 0x0840 0>, <&apps_smmu 0x0860 0>,
+		 <&apps_smmu 0x0a40 0>, <&apps_smmu 0x0a60 0>,
+		 <&apps_smmu 0x0c40 0>, <&apps_smmu 0x0c60 0>,
+		 <&apps_smmu 0x0e40 0>, <&apps_smmu 0x0e60 0>;
+
+	vdda-phy-supply = <&vreg_l5a_0p875>;
+	vdda-pll-supply = <&vreg_l3c_1p2>;
+};
+
+/*
+ * The camera clocks (CSID 600 MHz, IFE) need more than the low_svs MMCX level
+ * the camcc node requests. The camera only worked while the display held MMCX
+ * at svs; with the display off the CSID reset times out (version reads 0).
+ */
+&camcc {
+	required-opps = <&rpmhpd_opp_svs>;
+};
+
+/*
+ * Opt-in rear IMX586 experiment for OnePlus 7T (hotdogb).
+ * Routing and power votes from the HD1901 OxygenOS 11 DTBO entry 12.
+ * Sensor mode and sequencing adapted from Robin Snyders' Hotdog port.
+ */
+
+#include <dt-bindings/clock/qcom,sm8150-camcc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/media/video-interfaces.h>
+
+&apps_rsc {
+	pm8009-rpmh-regulators {
+		vreg_camera_l1f_1p104: ldo1 {
+			regulator-min-microvolt = <1104000>;
+			regulator-max-microvolt = <1104000>;
+		};
+	};
+};
+
+&tlmm {
+	hotdogb_cam_mclk1: hotdogb-cam-mclk1-state {
+		pins = "gpio14";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	hotdogb_cam_rear_ctrl: hotdogb-cam-rear-control-state {
+		pins = "gpio11", "gpio29", "gpio30";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&pm8150l_gpios {
+	hotdogb_cam_rear_pvdd: hotdogb-cam-rear-pvdd-state {
+		pins = "gpio1";
+		function = "normal";
+		bias-disable;
+		power-source = <0>;
+		output-low;
+		input-disable;
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c1 {
+	camera@1a {
+		compatible = "sony,imx586";
+		reg = <0x1a>;
+		orientation = <1>;
+		rotation = <90>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		vio-supply = <&vreg_l1c_1p8>;
+		vana-supply = <&vreg_bob>;
+		vdig-supply = <&vreg_camera_l1f_1p104>;
+
+		reset-gpios = <&tlmm 30 GPIO_ACTIVE_LOW>;
+		vana-enable-gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
+		custom1-gpios = <&tlmm 29 GPIO_ACTIVE_HIGH>;
+		custom2-gpios = <&pm8150l_gpios 1 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&hotdogb_cam_mclk1>, <&hotdogb_cam_rear_ctrl>,
+			    <&hotdogb_cam_rear_pvdd>;
+
+		port {
+			hotdogb_imx586_out: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <698395833>;
+				remote-endpoint = <&hotdogb_csiphy1_in>;
+			};
+		};
+	};
+};
+
+&camss {
+	status = "okay";
+
+	ports {
+		port@1 {
+			reg = <1>;
+
+			hotdogb_csiphy1_in: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&hotdogb_imx586_out>;
+			};
+		};
+	};
+};
+
+/*
+ * Opt-in front IMX471 experiment for OnePlus 7T (hotdogb).
+ * Routing and power votes from the HD1901 OxygenOS 11 DTBO entry 12.
+ * Sensor mode adapted from Robin Snyders' Hotdog port.
+ */
+
+#include <dt-bindings/clock/qcom,sm8150-camcc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/media/video-interfaces.h>
+
+&apps_rsc {
+	pm8009-rpmh-regulators {
+		vreg_camera_l3f_1p056: ldo3 {
+			regulator-min-microvolt = <1056000>;
+			regulator-max-microvolt = <1056000>;
+		};
+	};
+};
+
+&tlmm {
+	hotdogb_cam_mclk2: hotdogb-cam-mclk2-state {
+		pins = "gpio15";
+		function = "cam_mclk";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	hotdogb_cam_front_reset: hotdogb-cam-front-reset-state {
+		pins = "gpio12";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&pm8150l_gpios {
+	hotdogb_cam_front_vana: hotdogb-cam-front-vana-state {
+		pins = "gpio12";
+		function = "normal";
+		bias-disable;
+		power-source = <0>;
+		output-low;
+		input-disable;
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c0 {
+	camera@10 {
+		compatible = "sony,imx471";
+		reg = <0x10>;
+		orientation = <0>;
+		rotation = <90>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		vio-supply = <&vreg_l1c_1p8>;
+		vana-supply = <&vreg_bob>;
+		vdig-supply = <&vreg_camera_l3f_1p056>;
+
+		reset-gpios = <&tlmm 12 GPIO_ACTIVE_LOW>;
+		vana-enable-gpios = <&pm8150l_gpios 12 GPIO_ACTIVE_HIGH>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&hotdogb_cam_mclk2>, <&hotdogb_cam_front_reset>,
+			    <&hotdogb_cam_front_vana>;
+
+		port {
+			hotdogb_imx471_out: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <0 1 2 3>;
+				link-frequencies = /bits/ 64 <525262500>;
+				remote-endpoint = <&hotdogb_csiphy2_in>;
+			};
+		};
+	};
+};
+
+&camss {
+	status = "okay";
+
+	ports {
+		port@2 {
+			reg = <2>;
+
+			hotdogb_csiphy2_in: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&hotdogb_imx471_out>;
+			};
+		};
+	};
+};
