@@ -9,6 +9,7 @@
 #include <linux/fault-inject.h>
 #include <linux/debugfs.h>
 #include <linux/of_address.h>
+#include <linux/pm.h>
 #include <linux/uaccess.h>
 
 #include <drm/drm_drv.h>
@@ -80,6 +81,7 @@ static int msm_drm_uninit(struct device *dev, const struct component_ops *gpu_op
 	 * shutdown will be successful.
 	 */
 	if (ddev->registered) {
+		pm_vt_switch_unregister(dev);
 		drm_dev_unregister(ddev);
 		if (priv->kms)
 			msm_drm_kms_unregister(dev);
@@ -176,6 +178,9 @@ static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 	ret = msm_debugfs_late_init(ddev);
 	if (ret)
 		goto err_msm_uninit;
+
+	if (priv->kms_init)
+		pm_vt_switch_required(dev, false);
 
 	if (priv->kms_init)
 		msm_drm_kms_post_init(dev);
