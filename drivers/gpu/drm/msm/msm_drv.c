@@ -9,6 +9,7 @@
 #include <linux/fault-inject.h>
 #include <linux/debugfs.h>
 #include <linux/of_address.h>
+#include <linux/pm.h>
 #include <linux/uaccess.h>
 
 #include <drm/drm_drv.h>
@@ -1046,6 +1047,11 @@ const struct component_master_ops msm_drm_ops = {
 	.unbind = msm_drm_unbind,
 };
 
+static void msm_vt_switch_unregister(void *data)
+{
+	pm_vt_switch_unregister(data);
+}
+
 int msm_drv_probe(struct device *master_dev,
 	int (*kms_init)(struct drm_device *dev),
 	struct msm_kms *kms)
@@ -1061,6 +1067,16 @@ int msm_drv_probe(struct device *master_dev,
 	priv->kms = kms;
 	priv->kms_init = kms_init;
 	dev_set_drvdata(master_dev, priv);
+
+	/* Avoid tearing down the display seat during system suspend. */
+	if (kms_init) {
+		ret = pm_vt_switch_required(master_dev, false);
+		if (ret)
+			return ret;
+		ret = devm_add_action_or_reset(master_dev, msm_vt_switch_unregister, master_dev);
+		if (ret)
+			return ret;
+	}
 
 	/* Add mdp components if we have KMS. */
 	if (kms_init) {
