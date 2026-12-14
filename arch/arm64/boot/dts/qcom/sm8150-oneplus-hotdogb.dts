@@ -22,6 +22,42 @@
 #include "sm8150-oneplus-common.dtsi"
 
 / {
+	haptics_boost: regulator-haptics-boost {
+		compatible = "regulator-fixed";
+		regulator-name = "haptics_boost";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&pm8150b_gpios 5 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <300>;
+	};
+};
+
+&spmi_bus {
+	pmic@3 {
+		haptics@c000 {
+			compatible = "qcom,pm8150b-haptics";
+			reg = <0xc000>;
+			vdd-supply = <&haptics_boost>;
+			qcom,vmax-mv = <2820>;
+			qcom,wave-play-rate-us = <6667>;
+		};
+	};
+};
+
+&gpi_dma1 { status = "okay"; };
+
+&i2c9 {
+	status = "okay";
+	clock-frequency = <400000>;
+	alert-slider@d {
+		compatible = "magnachip,mxm1120-alert-slider";
+		reg = <0x0d>;
+		vdd-supply = <&vreg_l7c_3p0>;
+	};
+};
+
+/ {
 	model = "OnePlus 7T";
 	compatible = "oneplus,hotdogb", "oneplus,hotdobg", "oneplus,oneplus7", "qcom,sm8150";
 
