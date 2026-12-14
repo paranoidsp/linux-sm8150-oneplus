@@ -117,6 +117,15 @@
 			reg = <0 0x9C000000 0 0x2400000>;
 		};
 
+		/* FastRPC remote heap for the SLPI sensors PD (as sdm845.dtsi; pmaports 0010/0011 do the same in sm8150.dtsi). */
+		fastrpc {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x1000000>;
+			reusable;
+		};
+
 		ramoops: ramoops@a9800000 {
 			compatible = "ramoops";
 			reg = <0 0xa9800000 0 0x400000>;
@@ -137,6 +146,47 @@
  */
 &mpss_mem {
 	reg = <0x0 0x8dc00000 0x0 0xa000000>;
+};
+
+/*
+ * mpss_mem now ends at 0x97c00000, so every PIL region after it moves up by 0xa00000 (same as OOS12
+ * sm8150-oem.dtsi) instead of overlapping venus/slpi. slpi.mdt (relocatable) spans 0x1400000 = slpi_mem size.
+ */
+&venus_mem   { reg = <0x0 0x97c00000 0x0 0x500000>; };
+&slpi_mem    { reg = <0x0 0x98100000 0x0 0x1400000>; };
+&ipa_fw_mem  { reg = <0x0 0x99500000 0x0 0x10000>; };
+&ipa_gsi_mem { reg = <0x0 0x99510000 0x0 0x5000>; };
+&gpu_mem     { reg = <0x0 0x99515000 0x0 0x2000>; };
+&spss_mem    { reg = <0x0 0x99600000 0x0 0x100000>; };
+&cdsp_mem    { reg = <0x0 0x99700000 0x0 0x1400000>; };
+
+/*
+ * SLPI (sensor DSP: accelerometer, ALS, magnetometer, proximity via hexagonrpcd + libssc). The node is enabled so the
+ * remoteproc and /dev/fastrpc-sdsp exist, but firmware-name points at a file that does not exist at boot: the kernel
+ * must NOT autostart it. sensors-slpi.service (devices/sm8150-sensors-overlay) links slpi-manual.* to the SLPI.HY.2.2-00083
+ * image from modem_a (the modem_b 00121 build never registers accel/mag/light) and starts it.
+ * The sensors PD also needs the FastRPC remote heap (memory-region + qcom,vmids). See docs/problems/2026-12-11-slpi-sensors-fastrpc.md.
+ */
+&remoteproc_slpi {
+	status = "okay";
+	firmware-name = "slpi-manual.mbn";
+
+	glink-edge {
+		fastrpc {
+			memory-region = <&{/reserved-memory/fastrpc}>;
+			qcom,vmids = <QCOM_SCM_VMID_HLOS QCOM_SCM_VMID_MSS_MSA
+				      QCOM_SCM_VMID_SSC_Q6 QCOM_SCM_VMID_ADSP_Q6>;
+		};
+	};
+};
+
+/* QUP wrapper 0 (i2c4: dual TFA9894 speakers) and its GPI DMA engine */
+&gpi_dma0 {
+	status = "okay";
+};
+
+&qupv3_id_0 {
+	status = "okay";
 };
 
 /* QUP wrapper 2 (i2c17 lives here) and its GPI DMA engine are disabled in sm8150.dtsi */
@@ -532,6 +582,41 @@
 	qcom,micbias4-microvolt = <2700000>;
 };
 
+&i2c4 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	tfa9894_left: amplifier@34 {
+		compatible = "nxp,tfa9894";
+		reg = <0x34>;
+		#sound-dai-cells = <1>;
+		reset-gpio = <&tlmm 37 GPIO_ACTIVE_HIGH>;
+	};
+
+	tfa9894_right: amplifier@35 {
+		compatible = "nxp,tfa9894";
+		reg = <0x35>;
+		#sound-dai-cells = <1>;
+		reset-gpio = <&tlmm 100 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&tlmm {
+	quat_mi2s_active: quat-mi2s-active-state {
+		pins = "gpio137", "gpio138", "gpio139", "gpio140";
+		function = "qua_mi2s";
+		drive-strength = <8>;
+		bias-disable;
+	};
+};
+
+&q6afedai {
+	dai@22 {
+		reg = <QUATERNARY_MI2S_RX>;
+		qcom,sd-lines = <1>;
+	};
+};
+
 &q6asmdai {
 	dai@0 {
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
@@ -545,9 +630,12 @@
 &sound {
 	compatible = "qcom,sm8150-sndcard";
 	model = "OnePlus 7";
+	pinctrl-names = "default";
+	pinctrl-0 = <&quat_mi2s_active>;
 
 	audio-routing =
 		"RX_BIAS", "MCLK",
+		"AIF1 CAP", "MCLK",
 		"AMIC1", "MIC BIAS1",
 		"AMIC2", "MIC BIAS2",
 		"AMIC3", "MIC BIAS3",
@@ -580,6 +668,88 @@
 		codec {
 			sound-dai = <&wcd9340 1>;
 		};
+	};
+
+	speaker-dai-link {
+		link-name = "Primary Speaker Playback";
+		cpu {
+			sound-dai = <&q6afedai QUATERNARY_MI2S_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&tfa9894_left 0>, <&tfa9894_right 0>;
+		};
+	};
+};
+
+/* Restore the haptics and slider wiring used by the hardware-tested v8 DTB. */
+/ {
+	op7_haptics_boost: regulator-haptics-boost {
+		compatible = "regulator-fixed";
+		regulator-name = "haptics_boost_vreg";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&pm8150b_gpios 5 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <4000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&op7_haptics_boost_default>;
+	};
+};
+
+&pm8150b_gpios {
+	op7_haptics_boost_default: haptics-boost-default-state {
+		pins = "gpio5";
+		function = "normal";
+		power-source = <0>;
+		bias-disable;
+		output-low;
+	};
+};
+
+&spmi_bus {
+	pmic@3 {
+		haptics@c000 {
+			compatible = "qcom,pm8150b-haptics";
+			reg = <0xc000>;
+			status = "okay";
+			vdd-supply = <&op7_haptics_boost>;
+			qcom,vmax-mv = <2820>;
+			qcom,wave-play-rate-us = <6667>;
+		};
+	};
+};
+
+&gpi_dma1 {
+	status = "okay";
+};
+
+&tlmm {
+	op7_alert_slider_irq_default: alert-slider-irq-default-state {
+		pins = "gpio26", "gpio27";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+};
+
+&i2c9 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	alert-slider@d {
+		compatible = "magnachip,mxm1120-alert-slider";
+		reg = <0x0d>;
+		vdd-supply = <&vreg_l7c_3p0>;
+		interrupts-extended = <&tlmm 26 IRQ_TYPE_LEVEL_LOW>,
+				      <&tlmm 27 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-names = "up", "down";
+		pinctrl-names = "default";
+		pinctrl-0 = <&op7_alert_slider_irq_default>;
 	};
 };
 
