@@ -305,6 +305,11 @@ int qcom_q6v5_init(struct qcom_q6v5 *q6v5, struct platform_device *pdev,
 	if (ret)
 		return ret;
 
+	ret = enable_irq_wake(q6v5->wdog_irq);
+	if (ret)
+		dev_warn(&pdev->dev, "unable to arm wdog IRQ as wakeup: %d\n",
+			 ret);
+
 	q6v5->fatal_irq = platform_get_irq_byname(pdev, "fatal");
 	if (q6v5->fatal_irq < 0)
 		return q6v5->fatal_irq;
@@ -315,6 +320,11 @@ int qcom_q6v5_init(struct qcom_q6v5 *q6v5, struct platform_device *pdev,
 					"q6v5 fatal", q6v5);
 	if (ret)
 		return ret;
+
+	ret = enable_irq_wake(q6v5->fatal_irq);
+	if (ret)
+		dev_warn(&pdev->dev, "unable to arm fatal IRQ as wakeup: %d\n",
+			 ret);
 
 	q6v5->ready_irq = platform_get_irq_byname(pdev, "ready");
 	if (q6v5->ready_irq < 0)
