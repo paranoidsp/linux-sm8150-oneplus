@@ -1862,6 +1862,13 @@ static int ath10k_snoc_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_qmi_deinit;
 
+	/*
+	 * ath10k_snoc_hif_suspend() refuses to run unless the device is
+	 * marked wakeup-capable, returning -EPERM and forcing mac80211 to
+	 * tear down the connection on every suspend.
+	 */
+	device_init_wakeup(&pdev->dev, true);
+
 	ath10k_dbg(ar, ATH10K_DBG_SNOC, "snoc probe\n");
 
 	return 0;
@@ -1909,6 +1916,8 @@ static void ath10k_snoc_remove(struct platform_device *pdev)
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
 
 	ath10k_dbg(ar, ATH10K_DBG_SNOC, "snoc remove\n");
+
+	device_init_wakeup(&pdev->dev, false);
 
 	reinit_completion(&ar->driver_recovery);
 
