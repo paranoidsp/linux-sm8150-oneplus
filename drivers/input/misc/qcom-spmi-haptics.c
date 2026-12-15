@@ -58,6 +58,7 @@
 #define HAP_VMAX_SHIFT			1
 #define HAP_VMAX_MASK			GENMASK(5, 1)
 #define HAP_VMAX_STEP_MV		116
+/* Default when the DT has no qcom,vmax-mv; a DT value may go up to HAP_VMAX_ABS_MAX_MV. */
 #define HAP_VMAX_MAX_MV			2820
 #define HAP_VMAX_ABS_MAX_MV		3596
 
@@ -371,7 +372,7 @@ static int spmi_haptics_probe(struct platform_device *pdev)
 	haptics->max_vmax_mv = HAP_VMAX_MAX_MV;
 	if (!of_property_read_u32(dev->of_node, "qcom,vmax-mv", &val))
 		haptics->max_vmax_mv = clamp_t(u32, val, HAP_VMAX_STEP_MV,
-					       HAP_VMAX_MAX_MV);
+					       HAP_VMAX_ABS_MAX_MV);
 
 	haptics->play_rate_us = HAP_RATE_DEFAULT_US;
 	if (!of_property_read_u32(dev->of_node, "qcom,wave-play-rate-us", &val) && val >= 5)
