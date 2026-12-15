@@ -118,6 +118,49 @@
 			reg = <0 0x9C000000 0 0x2400000>;
 		};
 
+		/*
+		 * Firmware-owned RAM that the stock OnePlus reserved-memory map
+		 * reserves but this tree left as System RAM (live /proc/iomem and
+		 * devices/oneplus-7/boot-logs). Same fix as hotdog-linux-bringup
+		 * 0031/0032, whose memory layout matches this one; their DDR dumps
+		 * of silent PS_HOLD resets showed page cache inside these holes.
+		 * See docs/problems/2026-12-15-op7-spontaneous-resets.md.
+		 */
+		/* stock xbl_aop_mem is 0x85e00000-0x85f40000; sm8150.dtsi skips this part */
+		xbl_aop_gap: memory@85e40000 {
+			reg = <0x0 0x85e40000 0x0 0xc0000>;
+			no-map;
+		};
+
+		/* stock removed_regions is 0x86200000-0x8b700000 */
+		removed_regions_gap: memory@89b00000 {
+			reg = <0x0 0x89b00000 0x0 0x1c00000>;
+			no-map;
+		};
+
+		/* gap between gpu_mem and spss_mem; stock cdsp_regions (hotdog 0032) */
+		pil_gap: memory@99517000 {
+			reg = <0x0 0x99517000 0x0 0xe9000>;
+			no-map;
+		};
+
+		/* stock cdsp_sec_regions (also reserved by every other sm8150 board) */
+		cdsp_sec_mem: memory@a4c00000 {
+			reg = <0x0 0xa4c00000 0x0 0x3c00000>;
+			no-map;
+		};
+
+		/* 4 KiB guards around the modem-assigned rmtfs_mem ("XPU limitations") */
+		rmtfs_lower_guard: memory@f2900000 {
+			reg = <0x0 0xf2900000 0x0 0x1000>;
+			no-map;
+		};
+
+		rmtfs_upper_guard: memory@f2b01000 {
+			reg = <0x0 0xf2b01000 0x0 0x1000>;
+			no-map;
+		};
+
 		/* FastRPC remote heap for the SLPI sensors PD (as sdm845.dtsi; pmaports 0010/0011 do the same in sm8150.dtsi). */
 		fastrpc {
 			compatible = "shared-dma-pool";
