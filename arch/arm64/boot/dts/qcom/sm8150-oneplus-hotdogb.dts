@@ -313,6 +313,59 @@
 };
 
 /*
+ * Volume keys. Stock OxygenOS exposes them as "gpio-keys" (KEY_VOLUMEUP +
+ * KEY_VOLUMEDOWN, agents/survey-op7t); on the OnePlus 7 / 7T Pro they are
+ * PM8150 GPIO 6 (up) and GPIO 7 (down), active low with pull-up. PON RESIN is
+ * not wired to the key on the 7T Pro (hotdog-linux-bringup 0053), so it stays
+ * disabled; this matches our OnePlus 7 (guacamoleb) description.
+ */
+/ {
+	gpio-keys {
+		compatible = "gpio-keys";
+		label = "gpio-keys";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&vol_up_n &vol_down_n>;
+
+		key-vol-up {
+			label = "Volume Up";
+			gpios = <&pm8150_gpios 6 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+
+		key-vol-down {
+			label = "Volume Down";
+			gpios = <&pm8150_gpios 7 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
+};
+
+&pm8150_gpios {
+	vol_up_n: vol-up-n-state {
+		pins = "gpio6";
+		function = "normal";
+		power-source = <1>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	vol_down_n: vol-down-n-state {
+		pins = "gpio7";
+		function = "normal";
+		power-source = <1>;
+		bias-pull-up;
+		input-enable;
+	};
+};
+
+/*
  * MPSS (modem) + WCN3990 Wi-Fi (2026-12-11, tethered-verified: boot-wifi-ath10kfix 04308645, kernel r12).
  * remoteproc auto_boot is false on SM8150: the modem only starts when op7t-modem-wifi.service (rootfs overlay) writes
  * "start", after the guards (download_mode=0, TCSR dload node, recovery=disabled, rmtfs-dir + tqftpserv up).
