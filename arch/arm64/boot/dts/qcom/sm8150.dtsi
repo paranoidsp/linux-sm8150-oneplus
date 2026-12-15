@@ -2200,18 +2200,20 @@
 			interconnect-names = "memory";
 		};
 
-		ipa: ipa@1e00000 {
+		ipa: ipa@1e40000 {
 			compatible = "qcom,sm8150-ipa";
 
+			/* downstream ipa_smmu_ap (0x520) + ipa_smmu_uc (0x522); 0x521 is ipa_smmu_wlan */
 			iommus = <&apps_smmu 0x520 0x0>,
-				 <&apps_smmu 0x521 0x0>;
+				 <&apps_smmu 0x522 0x0>;
+			/* the IPA-local SRAM layout ends at 0x280 + 0x2800 */
 			reg = <0 0x01e40000 0 0x7000>,
-			      <0 0x01e47000 0 0x2800>,
+			      <0 0x01e47000 0 0x3000>,
 			      <0 0x01e04000 0 0x28000>;
 			reg-names = "ipa-reg",
 				    "ipa-shared",
 				    "gsi";
-			
+
 			interrupts-extended = <&intc GIC_SPI 311 IRQ_TYPE_EDGE_RISING>,
 					      <&intc GIC_SPI 432 IRQ_TYPE_LEVEL_HIGH>,
 					      <&ipa_smp2p_in 0 IRQ_TYPE_EDGE_RISING>,
@@ -2230,6 +2232,8 @@
 			interconnect-names = "memory",
 					     "imem",
 					     "config";
+
+			qcom,qmp = <&aoss_qmp>;
 
 			qcom,smem-states = <&ipa_smp2p_out 0>,
 					   <&ipa_smp2p_out 1>;
