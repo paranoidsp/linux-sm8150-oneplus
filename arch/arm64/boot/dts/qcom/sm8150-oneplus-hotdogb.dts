@@ -23,27 +23,25 @@
 #include "sm8150-oneplus-common.dtsi"
 #include "sm8150-wcd9340.dtsi"
 
-/ {
-	haptics_boost: regulator-haptics-boost {
-		compatible = "regulator-fixed";
-		regulator-name = "haptics_boost";
-		regulator-min-microvolt = <5000000>;
-		regulator-max-microvolt = <5000000>;
-		gpio = <&pm8150b_gpios 5 GPIO_ACTIVE_HIGH>;
-		enable-active-high;
-		startup-delay-us = <300>;
-	};
-};
+/*
+ * Haptics: the 7T drives an Awinic AW8697 LRA controller on i2c7 (0x5a, reset
+ * GPIO 116, IRQ GPIO 24; stock OnePlusOSS hotdogb.dtsi, Android i2c 2-005a), not
+ * the PM8150B SPMI haptics block, so no PM8150B haptics node is described here.
+ * Driver and wiring from Sr-0w/hotdog-linux-bringup 0128-0130 (OnePlus 7T Pro).
+ * i2c7 runs in FIFO mode (no GPI DMA), as in that tree.
+ */
+&i2c7 {
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+	clock-frequency = <400000>;
+	status = "okay";
 
-&spmi_bus {
-	pmic@3 {
-		haptics@c000 {
-			compatible = "qcom,pm8150b-haptics";
-			reg = <0xc000>;
-			vdd-supply = <&haptics_boost>;
-			qcom,vmax-mv = <2820>;
-			qcom,wave-play-rate-us = <6667>;
-		};
+	haptics@5a {
+		compatible = "awinic,aw8697";
+		reg = <0x5a>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <24 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 116 GPIO_ACTIVE_LOW>;
 	};
 };
 
