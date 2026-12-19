@@ -214,6 +214,23 @@ struct q6voice_session *q6cvp_session_create_v3(enum q6voice_path_type path,
 }
 EXPORT_SYMBOL_GPL(q6cvp_session_create_v3);
 
+/*
+ * Voice RX (downlink) channel layout. The CVD vocproc renders the far end as
+ * FL+FR by default, which on boards whose second speaker sits next to the
+ * handset microphone (OnePlus 7T: earpiece amp on FL, bottom loudspeaker on
+ * FR) feeds the far end's audio back into the uplink as echo. Setting this to
+ * 1 makes the vocproc mono on FL only. Read at call setup, so it applies to
+ * the next call.
+ */
+static unsigned int rx_channels = 2;
+module_param(rx_channels, uint, 0644);
+MODULE_PARM_DESC(rx_channels, "voice RX vocproc channels: 2 = FL+FR (default), 1 = FL only");
+
+static bool q6cvp_rx_mono(void)
+{
+	return READ_ONCE(rx_channels) == 1;
+}
+
 int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx)
 {
 	struct vss_icommon_cmd_set_param_v2_cmd cmd;
@@ -233,7 +250,7 @@ int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx)
 	cmd.param_data.param_size = sizeof(struct vss_param_vocproc_dev_channel_info);
 	cmd.param_data.reserved = 0;
 
-	if (is_tx)
+	if (is_tx || q6cvp_rx_mono())
 		cmd.param_data.channel_info.num_channels = 1;
 	else
 		cmd.param_data.channel_info.num_channels = 2;
@@ -241,7 +258,7 @@ int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx)
 	cmd.param_data.channel_info.bits_per_sample = 16;
 	cmd.param_data.channel_info.channel_mapping[0] = PCM_CHANNEL_FL;
 
-	if (is_tx)
+	if (is_tx || q6cvp_rx_mono())
 		cmd.param_data.channel_info.channel_mapping[1] = 0;
 	else
 		cmd.param_data.channel_info.channel_mapping[1] = PCM_CHANNEL_FR;
@@ -278,7 +295,7 @@ int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx
 
 	cmd.param_data.media_format_info.port_id = port_id;
 
-	if (is_tx)
+	if (is_tx || q6cvp_rx_mono())
 		cmd.param_data.media_format_info.num_channels = 1;
 	else
 		cmd.param_data.media_format_info.num_channels = 2;
@@ -287,7 +304,7 @@ int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx
 	cmd.param_data.media_format_info.sample_rate = 48000;
 	cmd.param_data.media_format_info.channel_mapping[0] = PCM_CHANNEL_FL;
 
-	if (is_tx)
+	if (is_tx || q6cvp_rx_mono())
 		cmd.param_data.media_format_info.channel_mapping[1] = 0;
 	else
 		cmd.param_data.media_format_info.channel_mapping[1] = PCM_CHANNEL_FR;
