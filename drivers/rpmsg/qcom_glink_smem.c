@@ -10,6 +10,8 @@
 #include <linux/of_irq.h>
 #include <linux/interrupt.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeup.h>
+#include <linux/suspend.h>
 #include <linux/mailbox_client.h>
 #include <linux/mfd/syscon.h>
 #include <linux/slab.h>
@@ -205,6 +207,18 @@ static irqreturn_t qcom_glink_smem_intr(int irq, void *data)
 {
 	struct qcom_glink_smem *smem = data;
 
+	/*
+	 * The IRQ is IRQF_NO_SUSPEND, so it is handled during suspend-to-idle,
+	 * but nothing ended the sleep: a QMI indication (an incoming SMS or
+	 * call from the modem) was queued while userspace stayed frozen until
+	 * some other wake. When userspace has enabled this edge as a wakeup
+	 * source (power/wakeup, off by default), a message during a system
+	 * suspend aborts or ends it. Downstream kernels do the same
+	 * (qcom_glink_native "should_wake").
+	 */
+	if (pm_suspend_in_progress() && device_may_wakeup(&smem->dev))
+		pm_wakeup_dev_event(&smem->dev, 0, true);
+
 	qcom_glink_native_rx(smem->glink);
 
 	return IRQ_HANDLED;
@@ -305,6 +319,9 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 	}
 
 	smem->irq = of_irq_get(smem->dev.of_node, 0);
+	/* Wake-capable, disabled until userspace enables it (e.g. the modem's edge). */
+	device_set_wakeup_capable(&smem->dev, true);
+
 	ret = devm_request_irq(&smem->dev, smem->irq, qcom_glink_smem_intr,
 			       IRQF_NO_SUSPEND | IRQF_NO_AUTOEN,
 			       "glink-smem", smem);
