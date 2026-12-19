@@ -1252,6 +1252,18 @@ static const struct of_device_id disp_cc_sm8250_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, disp_cc_sm8250_match_table);
 
+/*
+ * Test knob (mobile-os, 2026-12-19): keep the MDSS GDSC on from registration.
+ * On the OnePlus 7T about one boot in three slows to a crawl between ~1.2 s
+ * and ~60 s while the bootloader's splash is still scanning out; one
+ * candidate is genpd powering the MDSS domain off (after the MDSS probe
+ * defers, or before DPU runtime-resumes it) under the active display.
+ * Default off: no change unless booted with dispcc_sm8250.mdss_gdsc_always_on=1.
+ */
+static bool mdss_gdsc_always_on;
+module_param(mdss_gdsc_always_on, bool, 0444);
+MODULE_PARM_DESC(mdss_gdsc_always_on, "keep the MDSS power domain on (boot splash hand-off test)");
+
 static int disp_cc_sm8250_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
@@ -1264,6 +1276,9 @@ static int disp_cc_sm8250_probe(struct platform_device *pdev)
 	ret = pm_runtime_resume_and_get(&pdev->dev);
 	if (ret)
 		return ret;
+
+	if (mdss_gdsc_always_on)
+		mdss_gdsc.flags |= ALWAYS_ON;
 
 	regmap = qcom_cc_map(pdev, &disp_cc_sm8250_desc);
 	if (IS_ERR(regmap)) {
