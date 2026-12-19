@@ -1278,7 +1278,7 @@ static int disp_cc_sm8250_probe(struct platform_device *pdev)
 		return ret;
 
 	if (mdss_gdsc_always_on)
-		mdss_gdsc.flags |= ALWAYS_ON;
+		mdss_gdsc.pd.flags |= GENPD_FLAG_ALWAYS_ON;
 
 	regmap = qcom_cc_map(pdev, &disp_cc_sm8250_desc);
 	if (IS_ERR(regmap)) {
