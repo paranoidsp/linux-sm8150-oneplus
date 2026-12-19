@@ -195,7 +195,7 @@ static const struct qcom_wdt_match_data match_data_kpss = {
 
 static bool early_arm;
 module_param(early_arm, bool, 0444);
-MODULE_PARM_DESC(early_arm, "Arm the 7T watchdog at probe for boot experiments");
+MODULE_PARM_DESC(early_arm, "Arm the watchdog at probe even if the bootloader left it stopped, so the kernel pets it until userspace opens it (see watchdog.open_timeout)");
 
 static int qcom_wdt_probe(struct platform_device *pdev)
 {
@@ -295,7 +295,7 @@ static int qcom_wdt_probe(struct platform_device *pdev)
 	 * to inform the WDT subsystem to ping the WDT
 	 */
 	if (qcom_wdt_is_running(&wdt->wdd) ||
-	    (early_arm && of_machine_is_compatible("oneplus,hotdogb"))) {
+	    early_arm) {
 		qcom_wdt_start(&wdt->wdd);
 		set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
 	}
