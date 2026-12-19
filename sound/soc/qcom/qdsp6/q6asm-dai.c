@@ -225,14 +225,17 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 
 	prtd->pcm_count = snd_pcm_lib_period_bytes(substream);
 	/* rate and channels are sent to audio driver */
-	if (prtd->state == Q6ASM_STREAM_RUNNING) {
-		/* clear the previous setup if any  */
+	if (prtd->state) {
+		/*
+		 * Clear the previous setup if any: TRIGGER_STOP leaves the DSP stream open with state STOPPED,
+		 * and a re-prepare (PipeWire stop -> prepare -> start) would open it again -> ADSP_EALREADY.
+		 */
 		q6asm_cmd(prtd->audio_client, prtd->stream_id, CMD_CLOSE);
 		q6asm_unmap_memory_regions(substream->stream,
 					   prtd->audio_client);
 		q6routing_stream_close(soc_prtd->dai_link->id,
 					 substream->stream);
-		prtd->state = Q6ASM_STREAM_STOPPED;
+		prtd->state = Q6ASM_STREAM_IDLE;
 	}
 
 	ret = q6asm_map_memory_regions(substream->stream, prtd->audio_client,
@@ -257,7 +260,8 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 	}
 
 	if (ret < 0) {
-		dev_err(dev, "%s: q6asm_open_write failed\n", __func__);
+		dev_err(dev, "%s: q6asm_open_%s failed\n", __func__,
+			substream->stream == SNDRV_PCM_STREAM_PLAYBACK ? "write" : "read");
 		goto open_err;
 	}
 
@@ -286,19 +290,27 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
 			q6asm_read(prtd->audio_client, prtd->stream_id);
 
 	}
-	if (ret < 0)
-		dev_info(dev, "%s: CMD Format block failed\n", __func__);
-	else
-		prtd->state = Q6ASM_STREAM_RUNNING;
+	if (ret < 0) {
+		dev_err(dev, "%s: CMD Format block failed\n", __func__);
+		goto format_err;
+	}
 
-	return ret;
+	prtd->state = Q6ASM_STREAM_RUNNING;
 
+	return 0;
+
+	/*
+	 * Undo exactly what this prepare set up so a later prepare can start again: the DSP stream must not
+	 * stay open (the next open would fail with ADSP_EALREADY), and the audio client stays: it belongs to
+	 * the open PCM and is freed in close(). (Surface Duo series 0033, Bryson 2026-11-07.)
+	 */
+format_err:
+	q6routing_stream_close(soc_prtd->dai_link->id, substream->stream);
 routing_err:
 	q6asm_cmd(prtd->audio_client, prtd->stream_id,  CMD_CLOSE);
 open_err:
 	q6asm_unmap_memory_regions(substream->stream, prtd->audio_client);
-	q6asm_audio_client_free(prtd->audio_client);
-	prtd->audio_client = NULL;
+	prtd->state = Q6ASM_STREAM_IDLE;
 
 	return ret;
 }
