@@ -6,37 +6,87 @@
  * Copyright (c) 2020, The Linux Foundation. All rights reserved.
  *
  * Changes vs upstream (mobile-os project):
- *   - root qcom,msm-id / qcom,board-id so the OnePlus ABL accepts the dtb on
- *     `fastboot boot` (same ids as the OnePlus 7, see
- *     devices/oneplus-7/README.md). VERIFY against the 7T stock boot.img dtb
- *     section (unpack_bootimg + dtc, look at the SM8150 v2 base dtb) once the
- *     phone is available: msm-id <0x153 0x20000>, board-id <0 0> are copied
- *     from the OnePlus 7 and NOT yet confirmed for the 7T.
- *   - &pon mode-bootloader / mode-recovery for `reboot bootloader` from Linux.
- *     UNTESTED (values copied from the OnePlus 7 plan; not tried on hardware).
+ *   - Root IDs match the stock HD1901 DTB and the tested P60 boot image.
+ *   - &pon mode-bootloader / mode-recovery for reboot-mode support.
  *   - compatible: upstream has the typo "oneplus,hotdobg". We list the correct
  *     "oneplus,hotdogb" first and keep the typo'd string for anything that
  *     matches on it.
- * Upstream facts kept: no touchscreen node (screen of this unit is damaged
- * anyway), ramoops at 0xa9800000, removed_region override at 0x89d00000.
+ *   - Touch and power from the stock sources in agents/op7t-dts-prep/notes.md.
  */
 
 /dts-v1/;
 
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
 #include "sm8150-oneplus-common.dtsi"
+#include "sm8150-wcd9340.dtsi"
+
+/*
+ * Haptics: the 7T drives an Awinic AW8697 LRA controller on i2c7 (0x5a, reset
+ * GPIO 116, IRQ GPIO 24; stock OnePlusOSS hotdogb.dtsi, Android i2c 2-005a), not
+ * the PM8150B SPMI haptics block, so no PM8150B haptics node is described here.
+ * Driver and wiring from Sr-0w/hotdog-linux-bringup 0128-0130 (OnePlus 7T Pro).
+ * i2c7 runs in FIFO mode (no GPI DMA), as in that tree.
+ */
+&i2c7 {
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	haptics@5a {
+		compatible = "awinic,aw8697";
+		reg = <0x5a>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <24 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 116 GPIO_ACTIVE_LOW>;
+	};
+};
+
+&gpi_dma1 { status = "okay"; };
+
+&i2c9 {
+	status = "okay";
+	clock-frequency = <400000>;
+	alert-slider@d {
+		compatible = "magnachip,mxm1120-alert-slider";
+		reg = <0x0d>;
+		vdd-supply = <&vreg_l7c_3p0>;
+	};
+};
 
 / {
 	model = "OnePlus 7T";
 	compatible = "oneplus,hotdogb", "oneplus,hotdobg", "oneplus,oneplus7", "qcom,sm8150";
 
-	/* VERIFY against 7T stock boot.img dtb (copied from the OnePlus 7) */
 	qcom,msm-id = <0x153 0x20000>;
 	qcom,board-id = <0 0>;
 
 	aliases {
 		display0 = &framebuffer0;
+		bluetooth0 = &bluetooth;
+		hsuart0 = &uart13;
+	};
+
+	ts_1p8_supply: regulator-ts-1p8 {
+		compatible = "regulator-fixed";
+		regulator-name = "ts_1p8_supply";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 119 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <3800000>;
+		energy-full-design-microwatt-hours = <14630000>;
+		voltage-min-design-microvolt = <3400000>;
+		/* Conservative ceiling for the SMB5 charger pending hardware validation. */
+		voltage-max-design-microvolt = <4350000>;
 	};
 
 	chosen {
@@ -73,6 +123,63 @@
 			no-map;
 		};
 
+		/*
+		 * Firmware-owned RAM that the stock OxygenOS 11 reserved-memory map
+		 * (devices/oneplus-7t/reference/stock-oos11-14.I.31-sm8150v2-base.dts)
+		 * reserves but this tree left as System RAM. Same fix as
+		 * hotdog-linux-bringup 0031/0032 (OnePlus 7T Pro), which found Linux
+		 * page-cache folios in these holes in full DDR dumps after silent
+		 * PS_HOLD resets. See docs/problems/2026-12-15-7t-spontaneous-resets-
+		 * reserved-memory.md.
+		 */
+		/* stock xbl_aop_mem is 0x85e00000-0x85f40000; sm8150.dtsi skips this part */
+		xbl_aop_gap: memory@85e40000 {
+			reg = <0x0 0x85e40000 0x0 0xc0000>;
+			no-map;
+		};
+
+		/* stock removed_regions is 0x86200000-0x8b700000 */
+		removed_regions_gap: memory@89b00000 {
+			reg = <0x0 0x89b00000 0x0 0x200000>;
+			no-map;
+		};
+
+		/* gap between gpu_mem and spss_mem; inside the stock cdsp_regions range */
+		pil_gap: memory@98b17000 {
+			reg = <0x0 0x98b17000 0x0 0xe9000>;
+			no-map;
+		};
+
+		/* stock cdsp_sec_regions (also reserved by every other sm8150 board) */
+		cdsp_sec_mem: memory@a4c00000 {
+			reg = <0x0 0xa4c00000 0x0 0x3c00000>;
+			no-map;
+		};
+
+		/*
+		 * rmtfs_mem is assigned to the modem (vmid 15); keep Linux off the
+		 * pages on either side ("XPU limitations", see the commented guards in
+		 * sm8150-oneplus-common.dtsi and qcom,use-guard-pages upstream).
+		 */
+		rmtfs_lower_guard: memory@f2900000 {
+			reg = <0x0 0xf2900000 0x0 0x1000>;
+			no-map;
+		};
+
+		rmtfs_upper_guard: memory@f2b01000 {
+			reg = <0x0 0xf2b01000 0x0 0x1000>;
+			no-map;
+		};
+
+		/* FastRPC remote heap for the SLPI sensors PD (as sdm845.dtsi; pmaports 0010/0011 do the same in sm8150.dtsi). */
+		fastrpc {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0x1000000>;
+			reusable;
+		};
+
 		ramoops: ramoops@a9800000 {
 			compatible = "ramoops";
 			reg = <0 0xA9800000 0 0x400000>;
@@ -86,13 +193,497 @@
 	};
 };
 
-/* UNTESTED: reboot-mode magic values for `reboot bootloader` / `reboot recovery` */
+&gpi_dma0 {
+	status = "okay";
+};
+
+&gpi_dma1 {
+	status = "okay";
+};
+
+&gpi_dma2 {
+	status = "okay";
+};
+
+&qupv3_id_0 {
+	status = "okay";
+};
+
+&qupv3_id_2 {
+	status = "okay";
+};
+
+&i2c4 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	tfa9894_left: amplifier@34 {
+		compatible = "nxp,tfa9894";
+		reg = <0x34>;
+		#sound-dai-cells = <1>;
+		reset-gpio = <&tlmm 37 GPIO_ACTIVE_HIGH>;
+	};
+
+	tfa9894_right: amplifier@35 {
+		compatible = "nxp,tfa9894";
+		reg = <0x35>;
+		#sound-dai-cells = <1>;
+		reset-gpio = <&tlmm 100 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&i2c8 {
+	status = "okay";
+	clock-frequency = <100000>;
+	/* No bq27541 on the 7T (not in the stock OOS11 DTS); its node read garbage. The PMIC FG below is the gauge. */
+};
+
+&i2c17 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	/* Synaptics S3706 on HD1901. */
+	touchscreen@20 {
+		compatible = "syna,rmi4-i2c";
+		reg = <0x20>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		interrupts-extended = <&tlmm 122 IRQ_TYPE_EDGE_FALLING>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&tp_irq_active>;
+		vdd-supply = <&vreg_l17a_3p0>;
+		vio-supply = <&ts_1p8_supply>;
+		syna,reset-delay-ms = <200>;
+		syna,startup-delay-ms = <200>;
+
+		rmi4-f01@1 {
+			reg = <0x01>;
+			syna,nosleep-mode = <1>;
+		};
+
+		rmi4-f12@12 {
+			reg = <0x12>;
+			syna,sensor-type = <1>;
+			syna,rezero-wait-ms = <200>;
+		};
+	};
+};
+
+&pm8150b_charger {
+	status = "okay";
+	monitored-battery = <&battery>;
+};
+
+/* Verified tethered 2026-12-11 (boot-fg 81af7381): qcom-battery 99%, 4.34 V, 24.0 C, design 3800 mAh. */
+&pm8150b_fg {
+	status = "okay";
+	monitored-battery = <&battery>;
+	power-supplies = <&pm8150b_charger>;
+};
+
+&tlmm {
+	/* HD1901 uses GPIO 80, whereas GM1901 uses GPIO 54. */
+	ts-reset-hog {
+		gpio-hog;
+		gpios = <80 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "ts-reset";
+	};
+
+	panel_default: panel-default-state {
+		reset-pins {
+			pins = "gpio6";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		te-pins {
+			pins = "gpio8";
+			function = "mdp_vsync";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		power-pins {
+			pins = "gpio120", "gpio130";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+
+	quat_mi2s_active: quat-mi2s-active-state {
+		pins = "gpio137", "gpio138", "gpio139", "gpio140";
+		function = "qua_mi2s";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	qup_uart13_default: qup-uart13-default-state {
+		pins = "gpio43", "gpio44", "gpio45", "gpio46";
+		function = "qup13";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	qup_uart13_sleep: qup-uart13-sleep-state {
+		pinmux {
+			pins = "gpio43", "gpio44", "gpio45", "gpio46";
+			function = "gpio";
+		};
+
+		pinconf-cts {
+			pins = "gpio43";
+			bias-pull-down;
+		};
+
+		pinconf-rts {
+			pins = "gpio44";
+			bias-pull-down;
+		};
+
+		pinconf-tx {
+			pins = "gpio45";
+			bias-pull-up;
+		};
+
+		pinconf-rx {
+			pins = "gpio46";
+			bias-pull-up;
+		};
+	};
+};
+
 &pon {
 	mode-bootloader = <0x2>;
 	mode-recovery = <0x1>;
+};
+
+/*
+ * Volume keys. Stock OxygenOS exposes them as "gpio-keys" (KEY_VOLUMEUP +
+ * KEY_VOLUMEDOWN, agents/survey-op7t); on the OnePlus 7 / 7T Pro they are
+ * PM8150 GPIO 6 (up) and GPIO 7 (down), active low with pull-up. PON RESIN is
+ * not wired to the key on the 7T Pro (hotdog-linux-bringup 0053), so it stays
+ * disabled; this matches our OnePlus 7 (guacamoleb) description.
+ */
+/ {
+	gpio-keys {
+		compatible = "gpio-keys";
+		label = "gpio-keys";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&vol_up_n &vol_down_n>;
+
+		key-vol-up {
+			label = "Volume Up";
+			gpios = <&pm8150_gpios 6 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+
+		key-vol-down {
+			label = "Volume Down";
+			gpios = <&pm8150_gpios 7 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
+};
+
+&pm8150_gpios {
+	vol_up_n: vol-up-n-state {
+		pins = "gpio6";
+		function = "normal";
+		power-source = <1>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	vol_down_n: vol-down-n-state {
+		pins = "gpio7";
+		function = "normal";
+		power-source = <1>;
+		bias-pull-up;
+		input-enable;
+	};
+};
+
+/*
+ * MPSS (modem) + WCN3990 Wi-Fi (2026-12-11, tethered-verified: boot-wifi-ath10kfix 04308645, kernel r12).
+ * remoteproc auto_boot is false on SM8150: the modem only starts when op7t-modem-wifi.service (rootfs overlay) writes
+ * "start", after the guards (download_mode=0, TCSR dload node, recovery=disabled, rmtfs-dir + tqftpserv up).
+ * Rails are the OP7's (downstream icnss node); same nodes as the tethered hotdogb-wifi.dtb 766e19e4.
+ */
+&remoteproc_mpss {
+	status = "okay";
+};
+
+&wifi {
+	vdd-0.8-cx-mx-supply = <&vreg_l1a_0p75>;
+	vdd-1.8-xo-supply = <&vreg_l7a_1p8>;
+	vdd-1.3-rfa-supply = <&vreg_l2c_1p3>;
+	vdd-3.3-ch0-supply = <&vreg_l11c_3p3>;
+	vdd-3.3-ch1-supply = <&vreg_l10c_3p3>;
+};
+
+/* Native DSI display (Samsung SOFEF03F-M, 1080x2400). */
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l3c_1p2>;
+	status = "okay";
+
+	panel@0 {
+		compatible = "samsung,sofef03f-m";
+		reg = <0>;
+
+		vddio-supply = <&vreg_l14a_1p8>;
+		poc-gpios = <&tlmm 130 GPIO_ACTIVE_HIGH>;
+		vddd-gpios = <&tlmm 120 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 6 GPIO_ACTIVE_LOW>;
+
+		pinctrl-0 = <&panel_default>;
+		pinctrl-names = "default";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vdda_dsi_0_pll_0p9>;
+	status = "okay";
+};
+
+/* Adreno 640 GPU + GMU. */
+&gmu {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8150/oneplus/hotdogb/a640_zap.mbn";
+};
+
+/*
+ * Vendor TCSR boot-misc-detect register for hardware qcom,dload-mode clearing
+ * (prevents watchdog bite / panic from dropping into 05c6:900e crash-dump).
+ */
+&soc {
+	tcsr_dload: syscon@1fd3000 {
+		compatible = "qcom,sm8150-tcsr", "syscon";
+		reg = <0x0 0x01fd3000 0x0 0x4>;
+	};
+};
+
+&scm {
+	qcom,dload-mode = <&tcsr_dload 0x0>;
+};
+
+/* WCN3998 Bluetooth over QUPv3 wrap2 SE3 (&uart13, gpio43..46). */
+&uart13 {
+	status = "okay";
+
+	/delete-property/ interrupts;
+	interrupts-extended = <&intc GIC_SPI 585 IRQ_TYPE_LEVEL_HIGH>,
+			      <&tlmm 46 IRQ_TYPE_EDGE_FALLING>;
+
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&qup_uart13_default>;
+	pinctrl-1 = <&qup_uart13_sleep>;
+
+	bluetooth: bluetooth {
+		compatible = "qcom,wcn3998-bt";
+		vddio-supply = <&vreg_l1a_0p75>;
+		vddxo-supply = <&vreg_l7a_1p8>;
+		vddrf-supply = <&vreg_l2c_1p3>;
+		vddch0-supply = <&vreg_l11c_3p3>;
+		max-speed = <3200000>;
+		firmware-name = "crnv21.bin", "crbtfw21.tlv";
+	};
+};
+
+/* ADSP remoteproc + WCD9340 (SLIMbus mics) + dual TFA9894 (QUAT MI2S speakers). */
+&remoteproc_adsp {
+	status = "okay";
+	firmware-name = "qcom/sm8150/oneplus/hotdogb/adsp.mdt";
+};
+
+/*
+ * SLPI (sensor DSP: accelerometer, ALS, magnetometer, proximity via hexagonrpcd + libssc). The node is enabled so the
+ * remoteproc and /dev/fastrpc-sdsp exist, but firmware-name points at a file that does not exist at boot: the kernel
+ * must NOT autostart it. sensors-slpi.service (devices/sm8150-sensors-overlay) links slpi-manual.* to the SLPI.HY.2.2-00083
+ * image from modem_a (the modem_b 00121 build never registers accel/mag/light) and starts it.
+ * The sensors PD also needs the FastRPC remote heap (memory-region + qcom,vmids). See docs/problems/2026-12-11-slpi-sensors-fastrpc.md.
+ */
+&remoteproc_slpi {
+	status = "okay";
+	firmware-name = "slpi-manual.mbn";
+
+	glink-edge {
+		fastrpc {
+			memory-region = <&{/reserved-memory/fastrpc}>;
+			qcom,vmids = <QCOM_SCM_VMID_HLOS QCOM_SCM_VMID_MSS_MSA
+				      QCOM_SCM_VMID_SSC_Q6 QCOM_SCM_VMID_ADSP_Q6>;
+		};
+	};
+};
+
+/*
+ * IPA v4.1 (modem data path; needs the kernel IPA patches 0012-0016 of linux-postmarketos-qcom-sm8150-op7t-native r14, which
+ * fix the sm8150.dtsi ipa node: uC SMMU stream 0x522, ipa-shared 0x3000, qcom,qmp). The stock modem waits for the AP to load
+ * and authenticate the GSI firmware (TZ PAS 15), hence gsi-loader "self". Firmware = the phone's own vendor ipa_fws.{mdt,b00..b04}
+ * installed as /lib/firmware/qcom/sm8150/ipa_fws.*. ipa_fw_mem 0x98b00000+0x10000 (sm8150-oneplus-common.dtsi) is clear of
+ * slpi_mem (ends 0x98b00000) and the dynamic FastRPC heap. ipa.ko is loaded by hand BEFORE the modem starts (autoload blacklisted).
+ * See agents/ipa/notes.md and docs/problems/2026-12-12-mobile-data-ipa.md.
+ */
+&ipa {
+	qcom,gsi-loader = "self";
+	memory-region = <&ipa_fw_mem>;
+	firmware-name = "qcom/sm8150/ipa_fws.mdt";
+	status = "okay";
+};
+
+&wcd9340 {
+	reset-gpios = <&tlmm 143 GPIO_ACTIVE_HIGH>;
+	vdd-buck-sido-supply = <&vreg_s4a_1p8>;
+	vdd-buck-supply = <&vreg_s4a_1p8>;
+	vdd-tx-supply = <&vreg_s4a_1p8>;
+	vdd-rx-supply = <&vreg_s4a_1p8>;
+	vdd-io-supply = <&vreg_s4a_1p8>;
+
+	qcom,micbias1-microvolt = <2700000>;
+	qcom,micbias2-microvolt = <2700000>;
+	qcom,micbias3-microvolt = <1800000>;
+	qcom,micbias4-microvolt = <2700000>;
+};
+
+&q6afedai {
+	dai@22 {
+		reg = <QUATERNARY_MI2S_RX>;
+		qcom,sd-lines = <1>;
+	};
+};
+
+&q6asmdai {
+	dai@0 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+	};
+
+	dai@1 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
+	};
+};
+
+&sound {
+	compatible = "qcom,sm8150-sndcard";
+	model = "OnePlus 7T";
+	pinctrl-names = "default";
+	pinctrl-0 = <&quat_mi2s_active>;
+
+	audio-routing =
+		"RX_BIAS", "MCLK",
+		"AIF1 CAP", "MCLK",
+		"AMIC1", "MIC BIAS1",
+		"AMIC2", "MIC BIAS2",
+		"AMIC3", "MIC BIAS3",
+		"AMIC4", "MIC BIAS1";
+
+	mm1-dai-link {
+		link-name = "MultiMedia1";
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		};
+	};
+
+	mm2-dai-link {
+		link-name = "MultiMedia2";
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	slimcap-dai-link {
+		link-name = "SLIM Capture 1";
+		cpu {
+			sound-dai = <&q6afedai SLIMBUS_0_TX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&wcd9340 1>;
+		};
+	};
+
+	speaker-dai-link {
+		link-name = "Primary Speaker Playback";
+		cpu {
+			sound-dai = <&q6afedai QUATERNARY_MI2S_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&tfa9894_left 0>, <&tfa9894_right 0>;
+		};
+	};
+
+	/*
+	 * In-call audio (q6voice, ported from Linux-duo 0064/0072/0084): last link so the PCM numbers
+	 * of the others do not move. Holding this PCM open starts the ADSP voice path
+	 * (SLIMBUS_0_TX -> vocproc -> modem -> vocproc -> SLIMBUS_0_RX).
+	 */
+	voicemmode1-dai-link {
+		link-name = "VoiceMMode1";
+		cpu {
+			sound-dai = <&q6voicedai VOICEMMODE1>;
+		};
+	};
+
+	/* Back end for the voice RX path (SLIMBUS_0_RX -> wcd9340 AIF1 playback -> EAR); without a
+	 * playback BE the VoiceMMode1 playback PCM cannot open (no backend DAIs, -EINVAL). */
+	slimplay-dai-link {
+		link-name = "SLIM Playback 1";
+		cpu {
+			sound-dai = <&q6afedai SLIMBUS_0_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&wcd9340 0>;
+		};
+	};
 };
 
 &ufs_mem_hc {
 	/* HS-G4 lane errors stall storage I/O on the 7T. */
 	limit-hs-gear = <3>;
 };
+
+#include "sm8150-oneplus-hotdogb-camera.dtsi"

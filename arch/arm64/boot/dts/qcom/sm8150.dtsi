@@ -12,6 +12,7 @@
 #include <dt-bindings/soc/qcom,apr.h>
 #include <dt-bindings/soc/qcom,rpmh-rsc.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6voice.h>
 #include <dt-bindings/clock/qcom,rpmh.h>
 #include <dt-bindings/clock/qcom,dispcc-sm8150.h>
 #include <dt-bindings/clock/qcom,dsi-phy-28nm.h>
@@ -4789,6 +4790,37 @@
 							compatible = "qcom,q6adm-routing";
 							#sound-dai-cells = <0>;
 						};
+					};
+
+					/*
+					 * In-call audio (q6voice, Surface Duo "hack!" series): the modem's voice
+					 * stream is mixed in the ADSP; MVM/CVS/CVP are the voice services,
+					 * VoiceMMode1 the call path. SM8150 ADSP runs CVD 2.3.
+					 */
+					q6mvm: apr-service@9 {
+						compatible = "qcom,q6mvm";
+						reg = <APR_SVC_ADSP_MVM>;
+						q6voicedai: dais {
+							compatible = "qcom,q6voice-dais";
+							qcom,cvd-v2.3;
+							#address-cells = <1>;
+							#size-cells = <0>;
+							#sound-dai-cells = <1>;
+
+							dai@1 {
+								reg = <VOICEMMODE1>;
+							};
+						};
+					};
+
+					q6cvs: apr-service@a {
+						compatible = "qcom,q6cvs";
+						reg = <APR_SVC_ADSP_CVS>;
+					};
+
+					q6cvp: apr-service@b {
+						compatible = "qcom,q6cvp";
+						reg = <APR_SVC_ADSP_CVP>;
 					};
 				};
 
