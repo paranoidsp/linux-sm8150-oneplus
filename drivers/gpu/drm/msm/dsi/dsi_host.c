@@ -4,6 +4,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/clk/clk-conf.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/err.h>
@@ -2440,6 +2441,10 @@ static void msm_dsi_sfpb_config(struct msm_dsi_host *msm_host, bool enable)
 			SFPB_GPREG_MASTER_PORT_EN(en));
 }
 
+static bool dsi_reapply_parents;
+module_param(dsi_reapply_parents, bool, 0444);
+MODULE_PARM_DESC(dsi_reapply_parents, "re-apply the DSI source PLL parents at power-on (test)");
+
 int msm_dsi_host_power_on(struct mipi_dsi_host *host,
 			struct msm_dsi_phy_shared_timings *phy_shared_timings,
 			bool is_bonded_dsi, struct msm_dsi_phy *phy)
@@ -2469,6 +2474,17 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
 	}
 
 	pm_runtime_get_sync(&msm_host->pdev->dev);
+	/*
+	 * Test knob (default off): the byte/pixel source clocks get their PHY PLL parents from
+	 * assigned-clock-parents once, at probe. If the PLL was off then, the switch fails and the
+	 * RCG stays on the XO; the PLL runs now, so apply the parents again. Prior art: the Surface
+	 * Duo SM8150 tree ("drm/msm/dsi: apply the source PLL parents again at power-on").
+	 */
+	if (dsi_reapply_parents) {
+		ret = of_clk_set_defaults(msm_host->pdev->dev.of_node, false);
+		if (ret)
+			pr_warn("%s: re-applying the source PLL parents failed: %d\n", __func__, ret);
+	}
 	ret = cfg_hnd->ops->link_clk_set_rate(msm_host);
 	if (!ret)
 		ret = cfg_hnd->ops->link_clk_enable(msm_host);
