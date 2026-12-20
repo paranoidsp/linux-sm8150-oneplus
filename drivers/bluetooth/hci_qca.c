@@ -1405,7 +1405,7 @@ static inline void host_set_baudrate(struct hci_uart *hu, unsigned int speed)
 static unsigned int qca_pulse_settle_ms;
 module_param(qca_pulse_settle_ms, uint, 0644);
 MODULE_PARM_DESC(qca_pulse_settle_ms, "extra delay after each WCN399x power pulse (test, default 0)");
-static bool qca_skip_pre_shutdown;
+static bool qca_skip_pre_shutdown = true;
 module_param(qca_skip_pre_shutdown, bool, 0644);
 MODULE_PARM_DESC(qca_skip_pre_shutdown, "do not send the pre-shutdown VSC before a WCN399x power-off (test)");
 
