@@ -27,6 +27,8 @@
 #include <linux/soc/qcom/smem.h>
 #include <linux/soc/qcom/smem_state.h>
 
+#include <dt-bindings/power/qcom,rpmhpd.h>
+
 #include "qcom_common.h"
 #include "qcom_pil_info.h"
 #include "qcom_q6v5.h"
@@ -75,6 +77,7 @@ struct qcom_pas {
 	struct regulator *px_supply;
 
 	struct device *proxy_pds[3];
+	char **proxy_pd_names;
 
 	int proxy_pd_count;
 	bool proxy_pds_held;
@@ -391,6 +394,19 @@ disable_irqs:
 	return ret;
 }
 
+static void qcom_pas_pds_handover_levels(struct qcom_pas *pas)
+{
+	char **names = pas->proxy_pd_names;
+	int i;
+
+	for (i = 0; i < pas->proxy_pd_count; i++) {
+		bool mss = names && names[i] && !strcmp(names[i], "mss");
+
+		dev_pm_genpd_set_performance_state(pas->proxy_pds[i],
+						   mss ? RPMH_REGULATOR_LEVEL_MIN_SVS : 0);
+	}
+}
+
 static void qcom_pas_handover(struct qcom_q6v5 *q6v5)
 {
 	struct qcom_pas *pas = container_of(q6v5, struct qcom_pas, q6v5);
@@ -403,11 +419,14 @@ static void qcom_pas_handover(struct qcom_q6v5 *q6v5)
 	clk_disable_unprepare(pas->xo);
 
 	/*
-	 * Keep proxy power domains held until qcom_pas_stop(). Dropping them
-	 * at handover queues them for power-off in genpd_suspend_noirq() on
-	 * the first system suspend (s2idle), which kills ADSP, SLPI, and MPSS
-	 * simultaneously on SM8150 OnePlus 7/7T devices.
+	 * Keep the proxy power domains attached (runtime reference held until
+	 * qcom_pas_stop()) so genpd_suspend_noirq() never powers them off, but
+	 * drop their performance votes like upstream does at handover, so CX/MX
+	 * can collapse in system sleep. The exception is "mss": the SM8150 MPSS
+	 * firmware relies on the AP's MSS vote while it runs and crashes in
+	 * s2idle (watchdog, then an AP watchdog reset) below MIN_SVS.
 	 */
+	qcom_pas_pds_handover_levels(pas);
 }
 
 static int qcom_pas_stop(struct rproc *rproc)
@@ -834,6 +853,7 @@ static int qcom_pas_probe(struct platform_device *pdev)
 	if (ret)
 		goto unassign_mem;
 
+	pas->proxy_pd_names = desc->proxy_pd_names;
 	ret = qcom_pas_pds_attach(&pdev->dev, pas->proxy_pds, desc->proxy_pd_names);
 	if (ret < 0)
 		goto unassign_mem;
