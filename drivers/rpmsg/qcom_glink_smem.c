@@ -383,6 +383,14 @@ void qcom_glink_smem_unregister(struct qcom_glink_smem *smem)
 
 	disable_irq(smem->irq);
 
+	/*
+	 * Drop the wakeup source (and its "wakeupN" sysfs child device) before
+	 * qcom_glink_native_remove() unregisters every child of this device;
+	 * otherwise that child is unregistered there and again from
+	 * device_pm_remove(), and the second device_del() oopses in klist_del().
+	 */
+	device_init_wakeup(&smem->dev, false);
+
 	qcom_glink_native_remove(glink);
 
 	mbox_free_channel(smem->mbox_chan);
