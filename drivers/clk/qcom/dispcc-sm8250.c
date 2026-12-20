@@ -1264,6 +1264,17 @@ static bool mdss_gdsc_always_on;
 module_param(mdss_gdsc_always_on, bool, 0444);
 MODULE_PARM_DESC(mdss_gdsc_always_on, "keep the MDSS power domain on (boot splash hand-off test)");
 
+/*
+ * Test knob for the 2026-12-19 early-boot slowdown on the OnePlus 7T: reprogram the DSI pixel clock
+ * sources only while their parent (the DSI PHY PLL) runs, as the qcm2290/sm6115/sm6350/sm6375/sm7150/
+ * sm8750 display clock controllers do (prior art: the Surface Duo SM8150 tree sets CLK_OPS_PARENT_ENABLE
+ * on both, which removed "rcg didn't update its configuration"). Default off.
+ */
+static bool pclk_parent_enable;
+module_param(pclk_parent_enable, bool, 0444);
+MODULE_PARM_DESC(pclk_parent_enable, "set CLK_OPS_PARENT_ENABLE on the DSI pixel clock sources (test)");
+static struct clk_init_data pclk0_init_pe, pclk1_init_pe;
+
 static int disp_cc_sm8250_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
@@ -1279,6 +1290,15 @@ static int disp_cc_sm8250_probe(struct platform_device *pdev)
 
 	if (mdss_gdsc_always_on)
 		mdss_gdsc.pd.flags |= GENPD_FLAG_ALWAYS_ON;
+
+	if (pclk_parent_enable) {
+		pclk0_init_pe = *disp_cc_mdss_pclk0_clk_src.clkr.hw.init;
+		pclk0_init_pe.flags |= CLK_OPS_PARENT_ENABLE;
+		disp_cc_mdss_pclk0_clk_src.clkr.hw.init = &pclk0_init_pe;
+		pclk1_init_pe = *disp_cc_mdss_pclk1_clk_src.clkr.hw.init;
+		pclk1_init_pe.flags |= CLK_OPS_PARENT_ENABLE;
+		disp_cc_mdss_pclk1_clk_src.clkr.hw.init = &pclk1_init_pe;
+	}
 
 	regmap = qcom_cc_map(pdev, &disp_cc_sm8250_desc);
 	if (IS_ERR(regmap)) {
