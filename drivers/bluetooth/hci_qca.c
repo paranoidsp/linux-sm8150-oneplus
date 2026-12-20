@@ -1396,6 +1396,19 @@ static inline void host_set_baudrate(struct hci_uart *hu, unsigned int speed)
 		hci_uart_set_baudrate(hu, speed);
 }
 
+/*
+ * Test knobs for the OnePlus 7 WCN3998 wedge after a power off -> on cycle (1 in 3 cycles: the next power-on
+ * gets "command 0xfc00 tx timeout" or "TLV response size mismatch"; only a reboot recovers). The chip's rails
+ * are shared with the WCN3990-family WLAN, so a BT power-off never removes power and everything depends on
+ * the power pulses being decoded. Both default off.
+ */
+static unsigned int qca_pulse_settle_ms;
+module_param(qca_pulse_settle_ms, uint, 0644);
+MODULE_PARM_DESC(qca_pulse_settle_ms, "extra delay after each WCN399x power pulse (test, default 0)");
+static bool qca_skip_pre_shutdown;
+module_param(qca_skip_pre_shutdown, bool, 0644);
+MODULE_PARM_DESC(qca_skip_pre_shutdown, "do not send the pre-shutdown VSC before a WCN399x power-off (test)");
+
 static int qca_send_power_pulse(struct hci_uart *hu, bool on)
 {
 	int ret;
@@ -1430,6 +1443,8 @@ static int qca_send_power_pulse(struct hci_uart *hu, bool on)
 		msleep(100);
 	else
 		usleep_range(1000, 10000);
+	if (READ_ONCE(qca_pulse_settle_ms))
+		msleep(READ_ONCE(qca_pulse_settle_ms));
 
 	return 0;
 }
@@ -2285,7 +2300,7 @@ static int qca_power_off(struct hci_dev *hdev)
 	timer_delete_sync(&qca->tx_idle_timer);
 
 	/* Stop sending shutdown command if soc crashes. */
-	if (soc_type != QCA_ROME
+	if (!READ_ONCE(qca_skip_pre_shutdown) && soc_type != QCA_ROME
 		&& qca->memdump_state == QCA_MEMDUMP_IDLE) {
 		qca_send_pre_shutdown_cmd(hdev);
 		usleep_range(8000, 10000);
