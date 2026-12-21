@@ -142,6 +142,9 @@ enum {
  * @glink:	qcom_glink context handle
  * @refcount:	refcount for the channel object
  * @recv_lock:	guard for @ept.cb
+ * @opening:	create_ept is opening this remote-opened channel (under recv_lock)
+ * @early_rx:	data received while @opening, delivered once the callback is set
+ * @n_early_rx:	number of entries in @early_rx
  * @name:	unique channel name/identifier
  * @lcid:	channel id, in local space
  * @rcid:	channel id, in remote space
@@ -169,6 +172,10 @@ struct glink_channel {
 	struct kref refcount;
 
 	spinlock_t recv_lock;
+	/* under recv_lock: data that arrived while create_ept was opening the channel */
+	bool opening;
+	struct list_head early_rx;
+	unsigned int n_early_rx;
 
 	char *name;
 	unsigned int lcid;
@@ -222,6 +229,34 @@ static const struct rpmsg_endpoint_ops glink_endpoint_ops;
 
 static void qcom_glink_rx_done_work(struct work_struct *work);
 
+/*
+ * For a channel the remote opened, qcom_glink_create_ept() sends OPEN_ACK and
+ * OPEN and only installs the endpoint callback once the remote's OPEN_ACK has
+ * arrived. A remote that starts talking as soon as it sees our OPEN_ACK (the
+ * OnePlus 7T's ADSP sends its QRTR HELLO ~2 ms after it) can get data in
+ * before that, and it used to be freed unseen. Keep it and hand it to the
+ * callback, in order, as soon as the callback is installed.
+ */
+#define GLINK_MAX_EARLY_RX	8
+
+struct glink_early_rx {
+	struct list_head node;
+	size_t len;
+	u8 data[];
+};
+
+/* Caller holds channel->recv_lock. */
+static void qcom_glink_free_early_rx(struct glink_channel *channel)
+{
+	struct glink_early_rx *e, *tmp;
+
+	list_for_each_entry_safe(e, tmp, &channel->early_rx, node) {
+		list_del(&e->node);
+		kfree(e);
+	}
+	channel->n_early_rx = 0;
+}
+
 static struct glink_channel *qcom_glink_alloc_channel(struct qcom_glink *glink,
 						      const char *name)
 {
@@ -248,6 +283,7 @@ static struct glink_channel *qcom_glink_alloc_channel(struct qcom_glink *glink,
 	init_waitqueue_head(&channel->intent_req_wq);
 
 	INIT_LIST_HEAD(&channel->done_intents);
+	INIT_LIST_HEAD(&channel->early_rx);
 	INIT_WORK(&channel->intent_work, qcom_glink_rx_done_work);
 
 	idr_init(&channel->liids);
@@ -268,6 +304,10 @@ static void qcom_glink_channel_release(struct kref *ref)
 
 	/* cancel pending rx_done work */
 	cancel_work_sync(&channel->intent_work);
+
+	spin_lock_irqsave(&channel->recv_lock, flags);
+	qcom_glink_free_early_rx(channel);
+	spin_unlock_irqrestore(&channel->recv_lock, flags);
 
 	spin_lock_irqsave(&channel->intent_lock, flags);
 	/* Free all non-reuse intents pending rx_done work */
@@ -998,6 +1038,21 @@ static int qcom_glink_rx_data(struct qcom_glink *glink, size_t avail)
 					intent->offset,
 					channel->ept.priv,
 					RPMSG_ADDR_ANY);
+		} else if (channel->opening) {
+			struct glink_early_rx *e = NULL;
+
+			if (channel->n_early_rx < GLINK_MAX_EARLY_RX)
+				e = kmalloc(struct_size(e, data, intent->offset), GFP_ATOMIC);
+			if (e) {
+				e->len = intent->offset;
+				memcpy(e->data, intent->data, e->len);
+				list_add_tail(&e->node, &channel->early_rx);
+				channel->n_early_rx++;
+			} else {
+				dev_warn_ratelimited(glink->dev,
+						     "%s: dropping %zu bytes received before open completed\n",
+						     channel->name, (size_t)intent->offset);
+			}
 		}
 		spin_unlock(&channel->recv_lock);
 
@@ -1342,10 +1397,28 @@ static struct rpmsg_endpoint *qcom_glink_create_ept(struct rpmsg_device *rpdev,
 		channel = qcom_glink_create_local(glink, name);
 		if (IS_ERR(channel))
 			return NULL;
-	} else {
-		ret = qcom_glink_create_remote(glink, channel);
-		if (ret)
-			return NULL;
+
+		ept = &channel->ept;
+		ept->rpdev = rpdev;
+		ept->cb = cb;
+		ept->priv = priv;
+		ept->ops = &glink_endpoint_ops;
+
+		return ept;
+	}
+
+	spin_lock_irqsave(&channel->recv_lock, flags);
+	channel->opening = true;
+	spin_unlock_irqrestore(&channel->recv_lock, flags);
+
+	ret = qcom_glink_create_remote(glink, channel);
+
+	spin_lock_irqsave(&channel->recv_lock, flags);
+	channel->opening = false;
+	if (ret) {
+		qcom_glink_free_early_rx(channel);
+		spin_unlock_irqrestore(&channel->recv_lock, flags);
+		return NULL;
 	}
 
 	ept = &channel->ept;
@@ -1353,6 +1426,21 @@ static struct rpmsg_endpoint *qcom_glink_create_ept(struct rpmsg_device *rpdev,
 	ept->cb = cb;
 	ept->priv = priv;
 	ept->ops = &glink_endpoint_ops;
+
+	if (cb && channel->n_early_rx) {
+		struct glink_early_rx *e, *tmp;
+
+		dev_dbg(glink->dev, "%s: delivering %u packet(s) received before open completed\n",
+			channel->name, channel->n_early_rx);
+		list_for_each_entry_safe(e, tmp, &channel->early_rx, node) {
+			cb(rpdev, e->data, e->len, priv, RPMSG_ADDR_ANY);
+			list_del(&e->node);
+			kfree(e);
+		}
+		channel->n_early_rx = 0;
+	}
+	qcom_glink_free_early_rx(channel);
+	spin_unlock_irqrestore(&channel->recv_lock, flags);
 
 	return ept;
 }
