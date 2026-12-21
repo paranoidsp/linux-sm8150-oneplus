@@ -4752,12 +4752,14 @@
 
 					apr-service@3 {
 						reg = <APR_SVC_ADSP_CORE>;
+						qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
 						compatible = "qcom,q6core";
 					};
 
 					q6afe: apr-service@4 {
 						compatible = "qcom,q6afe";
 						reg = <APR_SVC_AFE>;
+						qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
 						q6afedai: dais {
 							compatible = "qcom,q6afe-dais";
 							#address-cells = <1>;
@@ -4774,6 +4776,7 @@
 					q6asm: apr-service@7 {
 						compatible = "qcom,q6asm";
 						reg = <APR_SVC_ASM>;
+						qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
 						q6asmdai: dais {
 							compatible = "qcom,q6asm-dais";
 							#address-cells = <1>;
@@ -4786,6 +4789,7 @@
 					q6adm: apr-service@8 {
 						compatible = "qcom,q6adm";
 						reg = <APR_SVC_ADM>;
+						qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
 						q6routing: routing {
 							compatible = "qcom,q6adm-routing";
 							#sound-dai-cells = <0>;
@@ -4800,6 +4804,7 @@
 					q6mvm: apr-service@9 {
 						compatible = "qcom,q6mvm";
 						reg = <APR_SVC_ADSP_MVM>;
+						qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
 						q6voicedai: dais {
 							compatible = "qcom,q6voice-dais";
 							qcom,cvd-v2.3;
@@ -4816,11 +4821,13 @@
 					q6cvs: apr-service@a {
 						compatible = "qcom,q6cvs";
 						reg = <APR_SVC_ADSP_CVS>;
+						qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
 					};
 
 					q6cvp: apr-service@b {
 						compatible = "qcom,q6cvp";
 						reg = <APR_SVC_ADSP_CVP>;
+						qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
 					};
 				};
 
