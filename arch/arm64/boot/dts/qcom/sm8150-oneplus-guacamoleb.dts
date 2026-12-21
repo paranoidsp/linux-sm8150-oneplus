@@ -674,6 +674,8 @@
 &sound {
 	compatible = "qcom,sm8150-sndcard";
 	model = "OnePlus 7";
+	/* no 3.5 mm jack: MBHC would report phantom plugs on USB-C plug/unplug */
+	qcom,no-headset-jack;
 	pinctrl-names = "default";
 	pinctrl-0 = <&quat_mi2s_active>;
 
