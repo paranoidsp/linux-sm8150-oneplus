@@ -546,6 +546,8 @@ struct wcd934x_codec {
 	int comp_enabled[COMPANDER_MAX];
 	int sysclk_users;
 	struct mutex sysclk_mutex;
+	/* MBHC holds at most one MCLK reference (see wcd934x_mbhc_request_micbias) */
+	bool mbhc_mclk_held;
 	/* mbhc module */
 	struct wcd_mbhc *mbhc;
 	struct wcd_mbhc_config mbhc_cfg;
@@ -1329,6 +1331,11 @@ static int wcd934x_enable_ana_bias_and_sysclk(struct wcd934x_codec *wcd)
 static int wcd934x_disable_ana_bias_and_syclk(struct wcd934x_codec *wcd)
 {
 	mutex_lock(&wcd->sysclk_mutex);
+	if (WARN_ONCE(wcd->sysclk_users <= 0, "wcd934x: unbalanced sysclk disable\n")) {
+		wcd->sysclk_users = 0;
+		mutex_unlock(&wcd->sysclk_mutex);
+		return -EINVAL;
+	}
 	if (--wcd->sysclk_users != 0) {
 		mutex_unlock(&wcd->sysclk_mutex);
 		return 0;
@@ -1365,7 +1372,9 @@ static int __wcd934x_cdc_mclk_enable(struct wcd934x_codec *wcd, bool enable)
 		 * and the SoundWire clock holds its own reference, so drop ours
 		 * unconditionally.
 		 */
-		wcd934x_disable_ana_bias_and_syclk(wcd);
+		/* an unbalanced disable must not drop someone else's extclk ref */
+		if (wcd934x_disable_ana_bias_and_syclk(wcd))
+			return 0;
 		clk_disable_unprepare(wcd->extclk);
 	}
 
@@ -2453,13 +2462,24 @@ static int wcd934x_mbhc_request_micbias(struct snd_soc_component *component,
 	struct wcd934x_codec *wcd = dev_get_drvdata(component->dev);
 	int ret;
 
-	if (req == MICB_ENABLE)
-		__wcd934x_cdc_mclk_enable(wcd, true);
+	/*
+	 * wcd-mbhc-v2 requests MICB_ENABLE once per detection but MICB_DISABLE
+	 * on several paths (detection exit, headphone correction, removal), so
+	 * keep a single MCLK reference here instead of one per request: an
+	 * unbalanced disable drives sysclk_users negative and the next DAPM MCLK
+	 * enable then leaves the analog bias and sysclk off (silent capture).
+	 */
+	if (req == MICB_ENABLE && !wcd->mbhc_mclk_held) {
+		if (!__wcd934x_cdc_mclk_enable(wcd, true))
+			wcd->mbhc_mclk_held = true;
+	}
 
 	ret = wcd934x_micbias_control(component, micb_num, req, false);
 
-	if (req == MICB_DISABLE)
+	if (req == MICB_DISABLE && wcd->mbhc_mclk_held) {
 		__wcd934x_cdc_mclk_enable(wcd, false);
+		wcd->mbhc_mclk_held = false;
+	}
 
 	return ret;
 }
