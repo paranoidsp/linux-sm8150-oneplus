@@ -538,6 +538,14 @@
 		vddch0-supply = <&vreg_l11c_3p3>;
 		max-speed = <3200000>;
 		firmware-name = "crnv21.bin", "crbtfw21.tlv";
+		/*
+		 * The WCN3998 has no fused BD_ADDR. Filled in per phone when the boot image is
+		 * installed, as a bootloader would, so hci_qca comes up configured on its first
+		 * (cold) firmware load. Setting the address later from userspace forces a second,
+		 * warm load over the shared WLAN rails, and that load is what wedges the controller
+		 * ("QCA TLV response size mismatch") in ~6% of boots. All zeros = not provisioned.
+		 */
+		local-bd-address = [00 00 00 00 00 00];
 	};
 };
 
