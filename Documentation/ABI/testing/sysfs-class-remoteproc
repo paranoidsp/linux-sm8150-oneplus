@@ -49,6 +49,11 @@ Description:	Remote processor state
 		Writing "stop" will attempt to halt the remote processor and
 		return it to the "offline" state.
 
+		When a remote processor crashes and its state becomes
+		"crashed", a "change" uevent with REMOTEPROC_EVENT=crash and
+		REMOTEPROC_NAME=<name> is sent, whether or not recovery is
+		enabled.
+
 What:		/sys/class/remoteproc/.../name
 Date:		August 2019
 KernelVersion:	5.4
