@@ -200,23 +200,24 @@ enum smb_generation {
 /*
  * Battery temperature limits, for boards whose PMIC thermistor input does not follow the battery. The charger's own
  * JEITA limits only see that input, so the driver applies these from the external gauge (qcom,battery-gauge).
- * Temperatures are in 0.1 C. The steps are those of the OnePlus 7 and 7T vendor device trees (the lower current of the
- * two), never above the driver's own defaults.
+ * Temperatures are in 0.1 C. Stricter when warm than the OnePlus 7 and 7T vendor device trees, which slow down at 45 C
+ * and stop at 50 C, but at voltages this driver does not adjust. The current below 5 C is the OnePlus 7's.
  */
 #define LIMIT_PERIOD_MS					20000
-#define LIMIT_HYSTERESIS				20
 #define LIMIT_COLD					0
+#define LIMIT_COLD_OK					20
 #define LIMIT_COOL					50
-#define LIMIT_WARM					450
-#define LIMIT_HOT					500
+#define LIMIT_COOL_OK					70
+#define LIMIT_WARM					430
+#define LIMIT_WARM_OK					410
+#define LIMIT_HOT					450
+#define LIMIT_HOT_OK					420
 #define LIMIT_COOL_UA					1450000
-#define LIMIT_WARM_UA					1050000
-#define LIMIT_WARM_FULL_UV				4130000
+#define LIMIT_WARM_UA					500000
 /* no temperature, or the system is asleep and nobody looks */
 #define LIMIT_BLIND_UA					500000
 #define LIMIT_BLIND_TRIES				3
-/* the last temperature was this high: do not charge blindly for a while */
-#define LIMIT_BLIND_HOT					430
+/* the last temperature was LIMIT_WARM or more: do not charge blindly for a while */
 #define LIMIT_BLIND_HOT_MS				(30 * 60 * 1000)
 #define FAST_CHARGE_UA					1950000
 
@@ -275,7 +276,6 @@ enum smb_limit {
  * @limit_misses:	Temperature readings failed in a row
  * @last_temp:		Last good temperature, 0.1 C
  * @last_temp_time:	When that was, boot time in ms
- * @warm_full:		Warm, and at the voltage where charging ends when warm
  */
 struct smb_chip {
 	struct device *dev;
@@ -301,7 +301,6 @@ struct smb_chip {
 	unsigned int limit_misses;
 	int last_temp;
 	s64 last_temp_time;
-	bool warm_full;
 };
 
 struct smb_match_data {
@@ -494,19 +493,19 @@ static int smb_set_current_limit(struct smb_chip *chip, unsigned int val)
 
 static enum smb_limit smb_limit_for(enum smb_limit was, int temp)
 {
-	if (temp >= LIMIT_HOT || (was == LIMIT_IS_HOT && temp > LIMIT_HOT - LIMIT_HYSTERESIS))
+	if (temp >= LIMIT_HOT || (was == LIMIT_IS_HOT && temp > LIMIT_HOT_OK))
 		return LIMIT_IS_HOT;
-	if (temp >= LIMIT_WARM || (was >= LIMIT_IS_WARM && temp > LIMIT_WARM - LIMIT_HYSTERESIS))
+	if (temp >= LIMIT_WARM || (was >= LIMIT_IS_WARM && temp > LIMIT_WARM_OK))
 		return LIMIT_IS_WARM;
-	if (temp < LIMIT_COLD || (was == LIMIT_IS_COLD && temp < LIMIT_COLD + LIMIT_HYSTERESIS))
+	if (temp < LIMIT_COLD || (was == LIMIT_IS_COLD && temp < LIMIT_COLD_OK))
 		return LIMIT_IS_COLD;
 	if (temp < LIMIT_COOL ||
-	    ((was == LIMIT_IS_COLD || was == LIMIT_IS_COOL) && temp < LIMIT_COOL + LIMIT_HYSTERESIS))
+	    ((was == LIMIT_IS_COLD || was == LIMIT_IS_COOL) && temp < LIMIT_COOL_OK))
 		return LIMIT_IS_COOL;
 	return LIMIT_IS_NORMAL;
 }
 
-static int smb_read_gauge(struct smb_chip *chip, int *temp, int *voltage_uv)
+static int smb_read_gauge(struct smb_chip *chip, int *temp)
 {
 	union power_supply_propval val;
 	struct power_supply *gauge;
@@ -519,16 +518,14 @@ static int smb_read_gauge(struct smb_chip *chip, int *temp, int *voltage_uv)
 		return -ENODEV;
 
 	rc = power_supply_get_property(gauge, POWER_SUPPLY_PROP_TEMP, &val);
-	if (!rc) {
-		*temp = val.intval;
-		rc = power_supply_get_property(gauge, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
-		*voltage_uv = val.intval;
-	}
 	power_supply_put(gauge);
+	if (rc)
+		return rc;
+	if (val.intval < -300 || val.intval > 1000)
+		return -ERANGE;
 
-	if (!rc && (*temp < -300 || *temp > 1000))
-		rc = -ERANGE;
-	return rc;
+	*temp = val.intval;
+	return 0;
 }
 
 /* Charge with at most @ua, or not at all with 0. The phone keeps running from the cable either way. */
@@ -553,11 +550,11 @@ static int smb_set_charging(struct smb_chip *chip, int ua)
 static void smb_limit_work(struct work_struct *work)
 {
 	struct smb_chip *chip = container_of(work, struct smb_chip, limit_work.work);
-	int temp, voltage_uv, ua, online = 0, was_ua = chip->limit_ua, rc;
+	int temp, ua, online = 0, was_ua = chip->limit_ua, rc;
 	enum smb_limit was = chip->limit;
 	s64 now = ktime_to_ms(ktime_get_boottime());
 
-	rc = smb_read_gauge(chip, &temp, &voltage_uv);
+	rc = smb_read_gauge(chip, &temp);
 	if (!rc) {
 		chip->limit_misses = 0;
 		chip->last_temp = temp;
@@ -569,12 +566,6 @@ static void smb_limit_work(struct work_struct *work)
 	if (chip->limit_misses >= LIMIT_BLIND_TRIES)
 		chip->limit = LIMIT_IS_BLIND;
 
-	/* Charging ends earlier when warm, and does not start again until the battery has cooled down. */
-	if (chip->limit != LIMIT_IS_WARM)
-		chip->warm_full = false;
-	else if (!rc && voltage_uv >= LIMIT_WARM_FULL_UV)
-		chip->warm_full = true;
-
 	switch (chip->limit) {
 	case LIMIT_IS_NORMAL:
 		ua = FAST_CHARGE_UA;
@@ -583,11 +574,11 @@ static void smb_limit_work(struct work_struct *work)
 		ua = LIMIT_COOL_UA;
 		break;
 	case LIMIT_IS_WARM:
-		ua = chip->warm_full ? 0 : LIMIT_WARM_UA;
+		ua = LIMIT_WARM_UA;
 		break;
 	case LIMIT_IS_BLIND:
 		ua = LIMIT_BLIND_UA;
-		if (chip->last_temp >= LIMIT_BLIND_HOT && now - chip->last_temp_time < LIMIT_BLIND_HOT_MS)
+		if (chip->last_temp >= LIMIT_WARM && now - chip->last_temp_time < LIMIT_BLIND_HOT_MS)
 			ua = 0;
 		break;
 	default:
