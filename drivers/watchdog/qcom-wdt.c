@@ -5,6 +5,7 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
+#include <linux/irqflags.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -202,6 +203,11 @@ static bool keep_asleep;
 module_param(keep_asleep, bool, 0644);
 MODULE_PARM_DESC(keep_asleep, "Keep the watchdog running during system sleep; only for sleeps shorter than its timeout");
 
+/* TEST ONLY: hang on purpose on the way out of a sleep, with nothing but the watchdog left to end it. */
+static bool hang_on_wake;
+module_param(hang_on_wake, bool, 0644);
+MODULE_PARM_DESC(hang_on_wake, "Hang in the next resume, to test keep_asleep; ignored without it");
+
 static int qcom_wdt_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -333,6 +339,13 @@ static int __maybe_unused qcom_wdt_suspend(struct device *dev)
 static int __maybe_unused qcom_wdt_resume(struct device *dev)
 {
 	struct qcom_wdt *wdt = dev_get_drvdata(dev);
+
+	if (hang_on_wake && keep_asleep && watchdog_active(&wdt->wdd)) {
+		dev_emerg(dev, "TEST: hanging now, the watchdog must reset the phone\n");
+		local_irq_disable();
+		for (;;)
+			cpu_relax();
+	}
 
 	if (watchdog_active(&wdt->wdd))
 		qcom_wdt_start(&wdt->wdd);
