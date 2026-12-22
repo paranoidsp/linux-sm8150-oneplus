@@ -13,8 +13,11 @@
 #include <linux/interconnect.h>
 #include <linux/interconnect-provider.h>
 #include <linux/list.h>
+#include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
+#include <linux/string.h>
+#include <linux/uaccess.h>
 #include <linux/of.h>
 #include <linux/overflow.h>
 
@@ -1194,6 +1197,86 @@ static int of_count_icc_providers(struct device_node *np)
 	return count;
 }
 
+/*
+ * TEST ONLY: keep the boot floor when all providers are synced and lower it
+ * one node at a time from debugfs, to find what cannot live without it.
+ */
+static bool hold_floor = true;
+module_param(hold_floor, bool, 0444);
+MODULE_PARM_DESC(hold_floor, "Keep the boot-time bandwidth floor until it is lowered through debugfs");
+
+static int icc_floor_show(struct seq_file *s, void *data)
+{
+	struct icc_provider *p;
+	struct icc_node *n;
+
+	mutex_lock(&icc_lock);
+	list_for_each_entry(p, &icc_providers, provider_list)
+		list_for_each_entry(n, &p->nodes, node_list)
+			seq_printf(s, "%s %u %u\n", n->name, n->init_avg, n->init_peak);
+	mutex_unlock(&icc_lock);
+
+	return 0;
+}
+
+static int icc_floor_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, icc_floor_show, inode->i_private);
+}
+
+/* "<node> <avg> <peak>" in kBps; the node name as listed by a read */
+static ssize_t icc_floor_write(struct file *file, const char __user *ubuf,
+			       size_t len, loff_t *ppos)
+{
+	char buf[96], name[64];
+	struct icc_provider *p;
+	struct icc_node *n;
+	u32 avg, peak, sum_avg = 0, max_peak = 0;
+	int ret = -ENOENT;
+
+	if (len >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, len))
+		return -EFAULT;
+	buf[len] = '\0';
+	if (sscanf(buf, "%63s %u %u", name, &avg, &peak) != 3)
+		return -EINVAL;
+
+	mutex_lock(&icc_lock);
+	mutex_lock(&icc_bw_lock);
+	list_for_each_entry(p, &icc_providers, provider_list) {
+		list_for_each_entry(n, &p->nodes, node_list) {
+			if (strcmp(n->name, name))
+				continue;
+			/* before the change: this line may be the last one */
+			pr_err("icc floor: %s %u/%u -> %u/%u\n", n->name,
+			       n->init_avg, n->init_peak, avg, peak);
+			n->init_avg = avg;
+			n->init_peak = peak;
+			aggregate_requests(n);
+			/* a node without requests gets its floor only here */
+			p->aggregate(n, 0, 0, 0, &sum_avg, &max_peak);
+			ret = p->set(n, n);
+			pr_err("icc floor: %s done %d\n", n->name, ret);
+			goto out;
+		}
+	}
+out:
+	mutex_unlock(&icc_bw_lock);
+	mutex_unlock(&icc_lock);
+
+	return ret ? ret : len;
+}
+
+static const struct file_operations icc_floor_fops = {
+	.owner = THIS_MODULE,
+	.open = icc_floor_open,
+	.read = seq_read,
+	.write = icc_floor_write,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
 void icc_sync_state(struct device *dev)
 {
 	struct icc_provider *p;
@@ -1204,6 +1287,11 @@ void icc_sync_state(struct device *dev)
 
 	if (count < providers_count)
 		return;
+
+	if (hold_floor) {
+		pr_err("icc floor: all %d providers synced, floor kept\n", count);
+		return;
+	}
 
 	mutex_lock(&icc_lock);
 	mutex_lock(&icc_bw_lock);
@@ -1243,6 +1331,8 @@ static int __init icc_init(void)
 			    icc_debugfs_dir, NULL, &icc_summary_fops);
 	debugfs_create_file("interconnect_graph", 0444,
 			    icc_debugfs_dir, NULL, &icc_graph_fops);
+	debugfs_create_file("floor", 0600,
+			    icc_debugfs_dir, NULL, &icc_floor_fops);
 
 	icc_debugfs_client_init(icc_debugfs_dir);
 
