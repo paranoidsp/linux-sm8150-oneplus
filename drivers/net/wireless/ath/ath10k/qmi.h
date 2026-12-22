@@ -5,7 +5,6 @@
 #ifndef _ATH10K_QMI_H_
 #define _ATH10K_QMI_H_
 
-#include <linux/mutex.h>
 #include <linux/soc/qcom/qmi.h>
 #include <linux/qrtr.h>
 #include "qmi_wlfw_v01.h"
@@ -109,8 +108,6 @@ struct ath10k_qmi {
 	struct ath10k_qmi_cal_data cal_data[MAX_NUM_CAL_V01];
 	bool msa_fixed_perm;
 	bool msa_assigned;
-	/* protects msa_assigned and the ownership of mem_region[] */
-	struct mutex msa_lock;
 	bool no_msa_ready_indicator;
 	enum ath10k_qmi_state state;
 };
@@ -120,7 +117,6 @@ int ath10k_qmi_wlan_enable(struct ath10k *ar,
 			   enum wlfw_driver_mode_enum_v01 mode,
 			   const char *version);
 int ath10k_qmi_wlan_disable(struct ath10k *ar);
-void ath10k_qmi_reclaim_msa(struct ath10k *ar);
 int ath10k_qmi_init(struct ath10k *ar, u32 msa_size);
 int ath10k_qmi_deinit(struct ath10k *ar);
 int ath10k_qmi_set_fw_log_mode(struct ath10k *ar, u8 fw_log_mode);
