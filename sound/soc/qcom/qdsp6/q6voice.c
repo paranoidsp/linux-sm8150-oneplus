@@ -3,6 +3,7 @@
 // Copyright (c) 2020, Stephan Gerhold
 
 #include <linux/device.h>
+#include <linux/firmware.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
@@ -13,6 +14,7 @@
 #include "q6mvm.h"
 #include "q6voice-common.h"
 
+#define VSS_IVOCPROC_TOPOLOGY_ID_NONE			0x00010F70
 #define VSS_IVOCPROC_TOPOLOGY_ID_TX_SM_ECNS		0x00010F71
 #define VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT		0x00010F77
 
@@ -45,15 +47,47 @@ static inline struct q6voice_session *session_create(enum q6voice_path_type type
 	return q6cvp_session_create(type, tx_port, rx_port, tx_topo, rx_topo);
 }
 
-static struct q6voice_session *session_create_v3(enum q6voice_path_type type,
-						 int tx_port, int rx_port,
-						 u32 tx_topo, u32 rx_topo)
+/*
+ * Echo cancellation test knobs, read at call setup, all off by default.
+ *
+ * The echo canceller topologies (SM_ECNS) keep the microphone silent until
+ * their module is calibrated. tx_cal names a firmware file with that
+ * calibration; it is made on the phone from the vendor's own ACDB files.
+ */
+static char *tx_cal = "";
+module_param(tx_cal, charp, 0444);
+MODULE_PARM_DESC(tx_cal, "voice TX calibration firmware file (empty = none)");
+
+static bool ec_ref;
+module_param(ec_ref, bool, 0644);
+MODULE_PARM_DESC(ec_ref, "describe the echo reference to the vocproc");
+
+static bool ec_ref_ext;
+module_param(ec_ref_ext, bool, 0644);
+MODULE_PARM_DESC(ec_ref_ext, "take the echo reference from the RX AFE port (needs ec_ref)");
+
+#define Q6VOICE_CAL_MAGIC	0x43563651	/* "Q6VC" */
+#define Q6VOICE_CAL_VERSION	1
+
+struct q6voice_cal_hdr {
+	__le32 magic;
+	__le32 version;
+	__le32 topology;
+	__le32 size;
+} __packed;
+
+static struct q6voice_session *session_setup_v3(enum q6voice_path_type type,
+						int tx_port, int rx_port,
+						u32 tx_topo, u32 rx_topo)
 {
+	bool ref = READ_ONCE(ec_ref);
+	int ec_port = ref && READ_ONCE(ec_ref_ext) ? rx_port : -1;
 	struct q6voice_session *cvp;
 
-	cvp = q6cvp_session_create_v3(type, tx_port, rx_port, tx_topo, rx_topo);
-	if (cvp == NULL)
-		return NULL;
+	cvp = q6cvp_session_create_v3(type, tx_port, rx_port, tx_topo, rx_topo,
+				      ec_port);
+	if (IS_ERR(cvp))
+		return cvp;
 
 	q6cvp_send_channel_info(cvp, false);
 	q6cvp_send_channel_info(cvp, true);
@@ -61,9 +95,68 @@ static struct q6voice_session *session_create_v3(enum q6voice_path_type type,
 	q6cvp_send_media_format(cvp, rx_port, false);
 	q6cvp_send_media_format(cvp, tx_port, true);
 
+	if (ref)
+		q6cvp_send_ec_ref_info(cvp, ec_port);
+
 	q6cvp_topology_commit(cvp);
 
 	return cvp;
+}
+
+static int q6voice_send_tx_cal(struct device *dev, struct q6voice_session *cvp,
+			       u32 tx_topo)
+{
+	const struct q6voice_cal_hdr *hdr;
+	const struct firmware *fw;
+	int ret;
+
+	ret = request_firmware(&fw, tx_cal, dev);
+	if (ret)
+		return ret;
+
+	hdr = (const void *)fw->data;
+	if (fw->size < sizeof(*hdr) ||
+	    le32_to_cpu(hdr->magic) != Q6VOICE_CAL_MAGIC ||
+	    le32_to_cpu(hdr->version) != Q6VOICE_CAL_VERSION ||
+	    le32_to_cpu(hdr->topology) != tx_topo ||
+	    le32_to_cpu(hdr->size) != fw->size - sizeof(*hdr)) {
+		dev_err(dev, "%s is not a calibration for topology %#x\n",
+			tx_cal, tx_topo);
+		ret = -EINVAL;
+	} else {
+		ret = q6cvp_set_params(cvp, fw->data + sizeof(*hdr),
+				       fw->size - sizeof(*hdr));
+	}
+
+	release_firmware(fw);
+	return ret;
+}
+
+static struct q6voice_session *session_create_v3(struct device *dev,
+						 enum q6voice_path_type type,
+						 int tx_port, int rx_port,
+						 u32 tx_topo, u32 rx_topo)
+{
+	struct q6voice_session *cvp;
+	int ret;
+
+	cvp = session_setup_v3(type, tx_port, rx_port, tx_topo, rx_topo);
+	if (IS_ERR(cvp) || !tx_cal[0] ||
+	    tx_topo == VSS_IVOCPROC_TOPOLOGY_ID_NONE)
+		return cvp;
+
+	ret = q6voice_send_tx_cal(dev, cvp, tx_topo);
+	if (!ret) {
+		dev_info(dev, "voice TX topology %#x calibrated\n", tx_topo);
+		return cvp;
+	}
+
+	/* Uncalibrated, the caller would hear nothing: echo is the lesser evil. */
+	dev_err(dev, "voice TX calibration failed (%d), using no TX processing\n",
+		ret);
+	q6voice_session_release(cvp);
+	return session_setup_v3(type, tx_port, rx_port,
+				VSS_IVOCPROC_TOPOLOGY_ID_NONE, rx_topo);
 }
 
 static int q6voice_path_start(struct q6voice_path *p)
@@ -100,7 +193,7 @@ static int q6voice_path_start(struct q6voice_path *p)
 	cvp = p->runtime->sessions[Q6VOICE_SERVICE_CVP];
 	if (!cvp) {
 		if (p->v->cvd_v2_3)
-			cvp = session_create_v3(p->type,
+			cvp = session_create_v3(dev, p->type,
 						q6afe_get_port_id(p->tx_port),
 						q6afe_get_port_id(p->rx_port),
 						p->tx_topo, p->rx_topo);
