@@ -10090,7 +10090,16 @@ int ath10k_mac_register(struct ath10k *ar)
 	ieee80211_hw_set(ar->hw, CONNECTION_MONITOR);
 	ieee80211_hw_set(ar->hw, SUPPORTS_PER_STA_GTK);
 	ieee80211_hw_set(ar->hw, WANT_MONITOR_VIF);
-	ieee80211_hw_set(ar->hw, CHANCTX_STA_CSA);
+
+	/* The WCN3990 firmware can't follow its AP to another channel: about
+	 * 10 s after the vdev restart its station power save monitor asserts,
+	 * even with power save off, and takes the whole modem down. Without
+	 * this flag mac80211 disconnects instead and userspace reconnects on
+	 * the new channel.
+	 */
+	if (ar->hw_rev != ATH10K_HW_WCN3990)
+		ieee80211_hw_set(ar->hw, CHANCTX_STA_CSA);
+
 	ieee80211_hw_set(ar->hw, QUEUE_CONTROL);
 	ieee80211_hw_set(ar->hw, SUPPORTS_TX_FRAG);
 	ieee80211_hw_set(ar->hw, REPORTS_LOW_ACK);
