@@ -197,6 +197,29 @@ enum smb_generation {
 #define DCP_CURRENT_UA					1500000
 #define CURRENT_MAX_UA					DCP_CURRENT_UA
 
+/*
+ * Battery temperature limits, for boards whose PMIC thermistor input does not follow the battery. The charger's own
+ * JEITA limits only see that input, so the driver applies these from the external gauge (qcom,battery-gauge).
+ * Temperatures are in 0.1 C. The steps are those of the OnePlus 7 and 7T vendor device trees (the lower current of the
+ * two), never above the driver's own defaults.
+ */
+#define LIMIT_PERIOD_MS					20000
+#define LIMIT_HYSTERESIS				20
+#define LIMIT_COLD					0
+#define LIMIT_COOL					50
+#define LIMIT_WARM					450
+#define LIMIT_HOT					500
+#define LIMIT_COOL_UA					1450000
+#define LIMIT_WARM_UA					1050000
+#define LIMIT_WARM_FULL_UV				4130000
+/* no temperature, or the system is asleep and nobody looks */
+#define LIMIT_BLIND_UA					500000
+#define LIMIT_BLIND_TRIES				3
+/* the last temperature was this high: do not charge blindly for a while */
+#define LIMIT_BLIND_HOT					430
+#define LIMIT_BLIND_HOT_MS				(30 * 60 * 1000)
+#define FAST_CHARGE_UA					1950000
+
 /* pmi8998 registers represent current in increments of 1/40th of an amp */
 #define CURRENT_SCALE_FACTOR				25000
 /* pm8150b SMB5 FCC and USBIN ICL use 50 mA units. */
@@ -223,6 +246,15 @@ struct smb_init_register {
 	u8 val;
 };
 
+enum smb_limit {
+	LIMIT_IS_BLIND = 0,
+	LIMIT_IS_COLD,
+	LIMIT_IS_COOL,
+	LIMIT_IS_NORMAL,
+	LIMIT_IS_WARM,
+	LIMIT_IS_HOT,
+};
+
 /**
  * struct smb_chip - smb chip structure
  * @dev:		Device reference for power_supply
@@ -236,6 +268,14 @@ struct smb_init_register {
  * @usb_in_i_chan:	USB_IN current measurement channel
  * @usb_in_v_chan:	USB_IN voltage measurement channel
  * @chg_psy:		Charger power supply instance
+ * @has_gauge:		The board names an external gauge for the battery temperature
+ * @limit_work:		Applies the temperature limits while a cable is in
+ * @limit:		Temperature range the limits are set for
+ * @limit_ua:		Charge current last written, 0: charging is off, -1: not known
+ * @limit_misses:	Temperature readings failed in a row
+ * @last_temp:		Last good temperature, 0.1 C
+ * @last_temp_time:	When that was, boot time in ms
+ * @warm_full:		Warm, and at the voltage where charging ends when warm
  */
 struct smb_chip {
 	struct device *dev;
@@ -253,6 +293,15 @@ struct smb_chip {
 	struct iio_channel *usb_in_v_chan;
 
 	struct power_supply *chg_psy;
+
+	bool has_gauge;
+	struct delayed_work limit_work;
+	enum smb_limit limit;
+	int limit_ua;
+	unsigned int limit_misses;
+	int last_temp;
+	s64 last_temp_time;
+	bool warm_full;
 };
 
 struct smb_match_data {
@@ -443,6 +492,128 @@ static int smb_set_current_limit(struct smb_chip *chip, unsigned int val)
 			    val_raw);
 }
 
+static enum smb_limit smb_limit_for(enum smb_limit was, int temp)
+{
+	if (temp >= LIMIT_HOT || (was == LIMIT_IS_HOT && temp > LIMIT_HOT - LIMIT_HYSTERESIS))
+		return LIMIT_IS_HOT;
+	if (temp >= LIMIT_WARM || (was >= LIMIT_IS_WARM && temp > LIMIT_WARM - LIMIT_HYSTERESIS))
+		return LIMIT_IS_WARM;
+	if (temp < LIMIT_COLD || (was == LIMIT_IS_COLD && temp < LIMIT_COLD + LIMIT_HYSTERESIS))
+		return LIMIT_IS_COLD;
+	if (temp < LIMIT_COOL ||
+	    ((was == LIMIT_IS_COLD || was == LIMIT_IS_COOL) && temp < LIMIT_COOL + LIMIT_HYSTERESIS))
+		return LIMIT_IS_COOL;
+	return LIMIT_IS_NORMAL;
+}
+
+static int smb_read_gauge(struct smb_chip *chip, int *temp, int *voltage_uv)
+{
+	union power_supply_propval val;
+	struct power_supply *gauge;
+	int rc;
+
+	gauge = power_supply_get_by_reference(dev_fwnode(chip->dev), "qcom,battery-gauge");
+	if (IS_ERR(gauge))
+		return PTR_ERR(gauge);
+	if (!gauge)
+		return -ENODEV;
+
+	rc = power_supply_get_property(gauge, POWER_SUPPLY_PROP_TEMP, &val);
+	if (!rc) {
+		*temp = val.intval;
+		rc = power_supply_get_property(gauge, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
+		*voltage_uv = val.intval;
+	}
+	power_supply_put(gauge);
+
+	if (!rc && (*temp < -300 || *temp > 1000))
+		rc = -ERANGE;
+	return rc;
+}
+
+/* Charge with at most @ua, or not at all with 0. The phone keeps running from the cable either way. */
+static int smb_set_charging(struct smb_chip *chip, int ua)
+{
+	int rc = 0;
+
+	if (ua == chip->limit_ua)
+		return 0;
+
+	if (ua)
+		rc = regmap_write(chip->regmap, chip->base + FAST_CHARGE_CURRENT_CFG,
+				  ua / smb_current_scale(chip));
+	if (!rc)
+		rc = regmap_update_bits(chip->regmap, chip->base + CHARGING_ENABLE_CMD, CHARGING_ENABLE_CMD_BIT,
+					ua ? CHARGING_ENABLE_CMD_BIT : 0);
+	/* after an error the next round writes again */
+	chip->limit_ua = rc ? -1 : ua;
+	return rc;
+}
+
+static void smb_limit_work(struct work_struct *work)
+{
+	struct smb_chip *chip = container_of(work, struct smb_chip, limit_work.work);
+	int temp, voltage_uv, ua, online = 0, was_ua = chip->limit_ua, rc;
+	enum smb_limit was = chip->limit;
+	s64 now = ktime_to_ms(ktime_get_boottime());
+
+	rc = smb_read_gauge(chip, &temp, &voltage_uv);
+	if (!rc) {
+		chip->limit_misses = 0;
+		chip->last_temp = temp;
+		chip->last_temp_time = now;
+		chip->limit = smb_limit_for(was, temp);
+	} else if (chip->limit_misses < LIMIT_BLIND_TRIES) {
+		chip->limit_misses++;
+	}
+	if (chip->limit_misses >= LIMIT_BLIND_TRIES)
+		chip->limit = LIMIT_IS_BLIND;
+
+	/* Charging ends earlier when warm, and does not start again until the battery has cooled down. */
+	if (chip->limit != LIMIT_IS_WARM)
+		chip->warm_full = false;
+	else if (!rc && voltage_uv >= LIMIT_WARM_FULL_UV)
+		chip->warm_full = true;
+
+	switch (chip->limit) {
+	case LIMIT_IS_NORMAL:
+		ua = FAST_CHARGE_UA;
+		break;
+	case LIMIT_IS_COOL:
+		ua = LIMIT_COOL_UA;
+		break;
+	case LIMIT_IS_WARM:
+		ua = chip->warm_full ? 0 : LIMIT_WARM_UA;
+		break;
+	case LIMIT_IS_BLIND:
+		ua = LIMIT_BLIND_UA;
+		if (chip->last_temp >= LIMIT_BLIND_HOT && now - chip->last_temp_time < LIMIT_BLIND_HOT_MS)
+			ua = 0;
+		break;
+	default:
+		ua = 0;
+		break;
+	}
+
+	rc = smb_set_charging(chip, ua);
+	if (rc)
+		dev_err(chip->dev, "Couldn't set the charge current for the battery temperature: %d\n", rc);
+
+	/* not on every resume, when only the current goes back up */
+	if (chip->limit != was || !chip->limit_ua != !was_ua) {
+		if (chip->limit == LIMIT_IS_BLIND)
+			dev_warn(chip->dev, "no battery temperature: charging with at most %d mA\n", ua / 1000);
+		else
+			dev_info(chip->dev, "battery at %d.%d C: charging with at most %d mA\n",
+				 chip->last_temp / 10, abs(chip->last_temp % 10), ua / 1000);
+		power_supply_changed(chip->chg_psy);
+	}
+
+	smb_get_prop_usb_online(chip, &online);
+	if (online)
+		queue_delayed_work(system_freezable_wq, &chip->limit_work, msecs_to_jiffies(LIMIT_PERIOD_MS));
+}
+
 static void smb_status_change_work(struct work_struct *work)
 {
 	unsigned int charger_type, current_ua;
@@ -455,6 +626,9 @@ static void smb_status_change_work(struct work_struct *work)
 	smb_get_prop_usb_online(chip, &usb_online);
 	if (!usb_online)
 		return;
+
+	if (chip->has_gauge)
+		mod_delayed_work(system_freezable_wq, &chip->limit_work, 0);
 
 	for (count = 0; count < 3; count++) {
 		dev_dbg(chip->dev, "get charger type retry %d\n", count);
@@ -529,6 +703,31 @@ static int smb5_get_prop_health(struct smb_chip *chip, int *val)
 	if (rc) {
 		dev_err(chip->dev, "battery over-voltage");
 		*val = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
+		return 0;
+	}
+
+	/* The PMIC's own temperature status only knows the thermistor input. */
+	if (chip->has_gauge) {
+		switch (chip->limit) {
+		case LIMIT_IS_BLIND:
+			*val = POWER_SUPPLY_HEALTH_UNKNOWN;
+			break;
+		case LIMIT_IS_COLD:
+			*val = POWER_SUPPLY_HEALTH_COLD;
+			break;
+		case LIMIT_IS_COOL:
+			*val = POWER_SUPPLY_HEALTH_COOL;
+			break;
+		case LIMIT_IS_WARM:
+			*val = POWER_SUPPLY_HEALTH_WARM;
+			break;
+		case LIMIT_IS_HOT:
+			*val = POWER_SUPPLY_HEALTH_OVERHEAT;
+			break;
+		default:
+			*val = POWER_SUPPLY_HEALTH_GOOD;
+			break;
+		}
 		return 0;
 	}
 
@@ -788,7 +987,11 @@ static const struct smb_init_register smb5_init_seq[] = {
 	{ .addr = USBIN_LOAD_CFG,
 	  .mask = ICL_OVERRIDE_AFTER_APSD_BIT,
 	  .val = 0 },
-	/* Disable watchdog */
+	/*
+	 * Keep the charger's watchdog off: it would have to be petted all the time, also while the system is asleep, and
+	 * the vendor driver does not let it stop the charging either. A hung kernel is reset by the SoC watchdog; until
+	 * then voltage and current stay within the limits last written.
+	 */
 	{ .addr = SNARL_BARK_BITE_WD_CFG, .mask = 0xff, .val = 0 },
 	{ .addr = WD_CFG,
 	  .mask = WATCHDOG_TRIGGER_AFP_EN_BIT | WDOG_TIMER_EN_ON_PLUGIN_BIT |
@@ -812,7 +1015,7 @@ static const struct smb_init_register smb5_init_seq[] = {
 	 */
 	{ .addr = FAST_CHARGE_CURRENT_CFG,
 	  .mask = FAST_CHARGE_CURRENT_SETTING_MASK,
-	  .val = 1950000 / SMB5_CURRENT_SCALE_FACTOR },
+	  .val = FAST_CHARGE_UA / SMB5_CURRENT_SCALE_FACTOR },
 };
 
 /* Init sequence derived from vendor downstream driver */
@@ -1058,6 +1261,13 @@ static int smb_probe(struct platform_device *pdev)
 		return dev_err_probe(chip->dev, rc,
 				     "Failed to init status change work\n");
 
+	chip->has_gauge = chip->gen == SMB5 && device_property_present(chip->dev, "qcom,battery-gauge");
+	chip->limit_ua = -1;
+	chip->limit_misses = LIMIT_BLIND_TRIES;
+	rc = devm_delayed_work_autocancel(chip->dev, &chip->limit_work, smb_limit_work);
+	if (rc)
+		return dev_err_probe(chip->dev, rc, "Failed to init limit work\n");
+
 	if (chip->gen == SMB5) {
 		int voltage_uv = chip->batt_info->voltage_max_design_uv;
 
@@ -1107,7 +1317,7 @@ static int smb_probe(struct platform_device *pdev)
 	 * reporting.
 	 */
 	rc = regmap_write(chip->regmap, chip->base + FAST_CHARGE_CURRENT_CFG,
-			  1950000 / smb_current_scale(chip));
+			  (chip->has_gauge ? LIMIT_BLIND_UA : FAST_CHARGE_UA) / smb_current_scale(chip));
 	if (rc < 0)
 		return dev_err_probe(chip->dev, rc,
 				     "Couldn't write fast charge current cfg");
@@ -1135,6 +1345,31 @@ static int smb_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static int smb_suspend(struct device *dev)
+{
+	struct smb_chip *chip = dev_get_drvdata(dev);
+
+	if (!chip->has_gauge)
+		return 0;
+
+	/* Nobody looks at the temperature while the system is asleep. */
+	cancel_delayed_work_sync(&chip->limit_work);
+	if ((chip->limit_ua > LIMIT_BLIND_UA || chip->limit_ua < 0) && smb_set_charging(chip, LIMIT_BLIND_UA))
+		dev_err(dev, "Couldn't lower the charge current for sleep\n");
+	return 0;
+}
+
+static int smb_resume(struct device *dev)
+{
+	struct smb_chip *chip = dev_get_drvdata(dev);
+
+	if (chip->has_gauge)
+		queue_delayed_work(system_freezable_wq, &chip->limit_work, 0);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(smb_pm_ops, smb_suspend, smb_resume);
+
 static const struct of_device_id smb_match_id_table[] = {
 	{ .compatible = "qcom,pmi8998-charger", .data = &pmi8998_match_data },
 	{ .compatible = "qcom,pm660-charger", .data = &pm660_match_data },
@@ -1149,6 +1384,7 @@ static struct platform_driver qcom_spmi_smb = {
 	.driver = {
 		.name = "qcom-smbx-charger",
 		.of_match_table = smb_match_id_table,
+		.pm = pm_sleep_ptr(&smb_pm_ops),
 		},
 };
 
