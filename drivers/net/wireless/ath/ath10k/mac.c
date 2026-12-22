@@ -324,6 +324,15 @@ static int ath10k_install_key(struct ath10k_vif *arvif,
 	if (ret)
 		return ret;
 
+	/* WCN3990 firmware never confirms the removal of a pairwise key
+	 * (WMI_CIPHER_NONE). Waiting for it only held up every disconnect
+	 * and every roam by 3 s with the link already down. Group keys are
+	 * replaced instead of removed, and that is confirmed.
+	 */
+	if (QCA_REV_WCN3990(ar) && cmd == DISABLE_KEY &&
+	    !(flags & WMI_KEY_GROUP))
+		return 0;
+
 	time_left = wait_for_completion_timeout(&ar->install_key_done, 3 * HZ);
 	if (time_left == 0)
 		return -ETIMEDOUT;
