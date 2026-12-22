@@ -642,6 +642,13 @@ static void cci_remove(struct platform_device *pdev)
 			cci_halt(cci, i);
 		}
 	}
+
+	/*
+	 * Within the autosuspend delay the controller is still active, and the
+	 * devres teardown only disables runtime PM: drop the clocks now.
+	 */
+	pm_runtime_dont_use_autosuspend(&pdev->dev);
+	pm_runtime_suspend(&pdev->dev);
 }
 
 static const struct cci_data cci_v1_data = {
