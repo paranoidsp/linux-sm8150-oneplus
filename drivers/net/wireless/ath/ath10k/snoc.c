@@ -1575,7 +1575,6 @@ static int ath10k_snoc_modem_notify(struct notifier_block *nb, unsigned long act
 
 	case QCOM_SSR_AFTER_SHUTDOWN:
 		ath10k_dbg(ar, ATH10K_DBG_SNOC, "received modem offline event\n");
-		ath10k_qmi_reclaim_msa(ar);
 		complete_all(&ar_snoc->modem_offline);
 		break;
 
