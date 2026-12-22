@@ -202,6 +202,7 @@ static int sm8150_snd_hw_params(struct snd_pcm_substream *substream,
 
 	switch (cpu_dai->id) {
 	case QUATERNARY_MI2S_RX:
+	case QUATERNARY_MI2S_TX:
 		break;
 	case QUATERNARY_TDM_RX_0:
 	case QUATERNARY_TDM_TX_0:
@@ -330,6 +331,14 @@ static int sm8150_snd_startup(struct snd_pcm_substream *substream)
 		for_each_rtd_codec_dais(rtd, i, codec_dai)
 			snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
 		break;
+	case QUATERNARY_MI2S_TX:
+		/*
+		 * Amplifier current/voltage sense, captured next to playback.
+		 * The RX side owns the bit clock (and turns it off when it
+		 * stops), so only describe the format here.
+		 */
+		snd_soc_dai_set_fmt(cpu_dai, SND_SOC_DAIFMT_BP_FP);
+		break;
 
 	case QUATERNARY_TDM_RX_0:
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_DSP_A;
@@ -370,6 +379,8 @@ static void sm8150_snd_shutdown(struct snd_pcm_substream *substream)
 		snd_soc_dai_set_sysclk(cpu_dai,
 			Q6AFE_LPASS_CLK_ID_QUAD_MI2S_IBIT,
 			0, SNDRV_PCM_STREAM_PLAYBACK);
+		break;
+	case QUATERNARY_MI2S_TX:
 		break;
 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
 		break;

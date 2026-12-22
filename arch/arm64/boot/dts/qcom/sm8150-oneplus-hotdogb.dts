@@ -609,6 +609,12 @@
 		reg = <QUATERNARY_MI2S_RX>;
 		qcom,sd-lines = <1>;
 	};
+
+	/* Current/voltage sense from the amplifiers, on the other data line. */
+	dai@23 {
+		reg = <QUATERNARY_MI2S_TX>;
+		qcom,sd-lines = <0>;
+	};
 };
 
 &q6asmdai {
@@ -618,6 +624,17 @@
 
 	dai@1 {
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
+	};
+
+	dai@2 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA3>;
+	};
+};
+
+&soc {
+	amp_sense: amp-sense {
+		compatible = "linux,spdif-dir";
+		#sound-dai-cells = <0>;
 	};
 };
 
@@ -707,6 +724,33 @@
 
 		codec {
 			sound-dai = <&wcd9340 0>;
+		};
+	};
+
+	/* Test only: amplifier sense capture, last so the other PCM numbers stay. */
+	mm3-dai-link {
+		link-name = "MultiMedia3";
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+		};
+	};
+
+	ampsense-dai-link {
+		link-name = "Amplifier Sense Capture";
+		cpu {
+			sound-dai = <&q6afedai QUATERNARY_MI2S_TX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		/*
+		 * Not the amplifiers' own DAI: its capture side would restart
+		 * them. The codec DAI only has to exist.
+		 */
+		codec {
+			sound-dai = <&amp_sense>;
 		};
 	};
 };
