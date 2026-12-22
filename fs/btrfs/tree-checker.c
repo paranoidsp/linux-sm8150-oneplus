@@ -21,6 +21,7 @@
 #include "messages.h"
 #include "ctree.h"
 #include "tree-checker.h"
+#include "print-tree.h"
 #include "compression.h"
 #include "volumes.h"
 #include "misc.h"
@@ -66,6 +67,7 @@ static void generic_err(const struct extent_buffer *eb, int slot,
 	vaf.va = &args;
 
 	dump_page(folio_page(eb->folios[0], 0), "eb page dump");
+	btrfs_report_zero_pages(eb);
 	btrfs_crit(fs_info,
 		"corrupt %s: root=%llu block=%llu slot=%d, %pV",
 		btrfs_header_level(eb) == 0 ? "leaf" : "node",
@@ -94,6 +96,7 @@ static void file_extent_err(const struct extent_buffer *eb, int slot,
 	vaf.va = &args;
 
 	dump_page(folio_page(eb->folios[0], 0), "eb page dump");
+	btrfs_report_zero_pages(eb);
 	btrfs_crit(fs_info,
 	"corrupt %s: root=%llu block=%llu slot=%d ino=%llu file_offset=%llu, %pV",
 		btrfs_header_level(eb) == 0 ? "leaf" : "node",
@@ -155,6 +158,7 @@ static void dir_item_err(const struct extent_buffer *eb, int slot,
 	vaf.va = &args;
 
 	dump_page(folio_page(eb->folios[0], 0), "eb page dump");
+	btrfs_report_zero_pages(eb);
 	btrfs_crit(fs_info,
 		"corrupt %s: root=%llu block=%llu slot=%d ino=%llu, %pV",
 		btrfs_header_level(eb) == 0 ? "leaf" : "node",
@@ -671,6 +675,7 @@ static void block_group_err(const struct extent_buffer *eb, int slot,
 	vaf.va = &args;
 
 	dump_page(folio_page(eb->folios[0], 0), "eb page dump");
+	btrfs_report_zero_pages(eb);
 	btrfs_crit(fs_info,
 	"corrupt %s: root=%llu block=%llu slot=%d bg_start=%llu bg_len=%llu, %pV",
 		btrfs_header_level(eb) == 0 ? "leaf" : "node",
@@ -1068,6 +1073,7 @@ static void dev_item_err(const struct extent_buffer *eb, int slot,
 	vaf.va = &args;
 
 	dump_page(folio_page(eb->folios[0], 0), "eb page dump");
+	btrfs_report_zero_pages(eb);
 	btrfs_crit(eb->fs_info,
 	"corrupt %s: root=%llu block=%llu slot=%d devid=%llu %pV",
 		btrfs_header_level(eb) == 0 ? "leaf" : "node",
@@ -1341,6 +1347,7 @@ static void extent_err(const struct extent_buffer *eb, int slot,
 	vaf.va = &args;
 
 	dump_page(folio_page(eb->folios[0], 0), "eb page dump");
+	btrfs_report_zero_pages(eb);
 	btrfs_crit(eb->fs_info,
 	"corrupt %s: block=%llu slot=%d extent bytenr=%llu len=%llu %pV",
 		btrfs_header_level(eb) == 0 ? "leaf" : "node",

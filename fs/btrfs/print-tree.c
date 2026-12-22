@@ -3,6 +3,10 @@
  * Copyright (C) 2007 Oracle.  All rights reserved.
  */
 
+#include <linux/mm.h>
+#include <linux/moduleparam.h>
+#include <linux/panic.h>
+#include <linux/set_memory.h>
 #include "messages.h"
 #include "ctree.h"
 #include "disk-io.h"
@@ -429,6 +433,89 @@ static void key_type_string(const struct btrfs_key *key, char *buf, int buf_size
 		scnprintf(buf, buf_size, "UNKNOWN.%d", key->type);
 }
 
+/*
+ * TEST ONLY: find out what overwrites metadata pages with zeros in memory.
+ *
+ * Called when a leaf has already been found corrupt. A page that lies wholly
+ * inside the item data and holds only zeros is reported with its physical
+ * address, its owner history (page_owner=on) and the zero pages around it: a
+ * run of zeros across unrelated owners points at a device or one large clear,
+ * a lone page with a second owner at a page given out twice. With
+ * btrfs.zero_panic=1 the kernel then stops, so that the first report reaches
+ * pstore and nothing more is written.
+ */
+static bool zero_panic;
+module_param(zero_panic, bool, 0444);
+
+#define ZERO_SCAN_PAGES 512UL
+
+static bool pfn_is_zero(unsigned long pfn)
+{
+	struct page *page;
+
+	if (!pfn_valid(pfn))
+		return false;
+	page = pfn_to_page(pfn);
+	return kernel_page_present(page) &&
+	       !memchr_inv(page_address(page), 0, PAGE_SIZE);
+}
+
+static void report_zero_neighbours(unsigned long pfn)
+{
+	const unsigned long start = ALIGN_DOWN(pfn, ZERO_SCAN_PAGES);
+	const unsigned long end = start + ZERO_SCAN_PAGES;
+	unsigned long first = pfn, last = pfn, p;
+	unsigned int zero = 0;
+
+	while (first > start && pfn_is_zero(first - 1))
+		first--;
+	while (last + 1 < end && pfn_is_zero(last + 1))
+		last++;
+	for (p = start; p < end; p++)
+		zero += pfn_is_zero(p);
+
+	pr_crit("ZEROPAGE run of zero pages: pfn 0x%lx to 0x%lx; zero pages in this 2 MB: %u of 512\n",
+		first, last, zero);
+	if (first < pfn)
+		dump_page(pfn_to_page(pfn - 1), "zero page before the damaged one");
+	if (last > pfn)
+		dump_page(pfn_to_page(pfn + 1), "zero page after the damaged one");
+}
+
+void btrfs_report_zero_pages(const struct extent_buffer *eb)
+{
+	static atomic_t reports = ATOMIC_INIT(0);
+	const u32 nr = btrfs_header_nritems(eb);
+	unsigned long data_start;
+	bool found = false;
+
+	if (btrfs_header_level(eb) || !nr ||
+	    nr > eb->len / sizeof(struct btrfs_item))
+		return;
+	data_start = btrfs_item_nr_offset(eb, 0) + btrfs_item_offset(eb, nr - 1);
+
+	for (unsigned long off = 0; off < eb->len; off += PAGE_SIZE) {
+		struct folio *folio = eb->folios[off >> eb->folio_shift];
+		struct page *page;
+		bool bad;
+
+		page = folio_page(folio, offset_in_folio(folio, eb->start + off) >> PAGE_SHIFT);
+		bad = off >= data_start && pfn_is_zero(page_to_pfn(page));
+		if (!bad)
+			continue;
+		if (!found && atomic_inc_return(&reports) > 3)
+			return;
+		found = true;
+		pr_crit("ZEROPAGE leaf %llu page %lu is all zeros: pfn 0x%lx phys 0x%llx\n",
+			eb->start, off >> PAGE_SHIFT, page_to_pfn(page),
+			(u64)page_to_phys(page));
+		dump_page(page, "metadata page overwritten with zeros");
+		report_zero_neighbours(page_to_pfn(page));
+	}
+	if (found && zero_panic)
+		panic("btrfs: metadata page overwritten with zeros in memory");
+}
+
 void btrfs_print_leaf(const struct extent_buffer *l)
 {
 	struct btrfs_fs_info *fs_info;
@@ -453,6 +540,7 @@ void btrfs_print_leaf(const struct extent_buffer *l)
 		   btrfs_header_bytenr(l), btrfs_header_generation(l), nr,
 		   btrfs_leaf_free_space(l), btrfs_header_owner(l));
 	print_eb_refs_lock(l);
+	btrfs_report_zero_pages(l);
 	for (i = 0 ; i < nr ; i++) {
 		char key_buf[KEY_TYPE_BUF_SIZE];
 
