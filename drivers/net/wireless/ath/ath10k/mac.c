@@ -5196,6 +5196,13 @@ static int ath10k_start(struct ieee80211_hw *hw)
 	switch (ar->state) {
 	case ATH10K_STATE_OFF:
 		ar->state = ATH10K_STATE_ON;
+		/* A restart that failed, or was cut short by ath10k_stop(),
+		 * never reaches ath10k_reconfig_complete(). Starting from
+		 * scratch ends it; if it stayed pending, the next firmware
+		 * crash would be ignored.
+		 */
+		atomic_set(&ar->fail_cont_count, 0);
+		atomic_set(&ar->pending_recovery, 0);
 		break;
 	case ATH10K_STATE_RESTARTING:
 		ar->state = ATH10K_STATE_RESTARTED;
