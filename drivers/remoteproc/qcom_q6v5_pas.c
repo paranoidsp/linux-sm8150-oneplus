@@ -80,7 +80,7 @@ struct qcom_pas {
 	char **proxy_pd_names;
 
 	int proxy_pd_count;
-	bool proxy_pds_held;
+	unsigned int proxy_pds_held;	/* bitmask of proxy_pds[] */
 
 	const char *dtb_firmware_name;
 	int pas_id;
@@ -171,7 +171,7 @@ static int qcom_pas_pds_enable(struct qcom_pas *pas, struct device **pds,
 		}
 	}
 
-	pas->proxy_pds_held = true;
+	pas->proxy_pds_held = GENMASK(pd_count, 0) >> 1;
 
 	return 0;
 
@@ -189,12 +189,11 @@ static void qcom_pas_pds_disable(struct qcom_pas *pas, struct device **pds,
 {
 	int i;
 
-	if (!pas->proxy_pds_held)
-		return;
-
-	pas->proxy_pds_held = false;
-
 	for (i = 0; i < pd_count; i++) {
+		if (!(pas->proxy_pds_held & BIT(i)))
+			continue;
+
+		pas->proxy_pds_held &= ~BIT(i);
 		dev_pm_genpd_set_performance_state(pds[i], 0);
 		pm_runtime_put(pds[i]);
 	}
@@ -400,10 +399,18 @@ static void qcom_pas_pds_handover_levels(struct qcom_pas *pas)
 	int i;
 
 	for (i = 0; i < pas->proxy_pd_count; i++) {
-		bool mss = names && names[i] && !strcmp(names[i], "mss");
+		if (!(pas->proxy_pds_held & BIT(i)))
+			continue;
 
-		dev_pm_genpd_set_performance_state(pas->proxy_pds[i],
-						   mss ? RPMH_REGULATOR_LEVEL_MIN_SVS : 0);
+		if (names && names[i] && !strcmp(names[i], "mss")) {
+			dev_pm_genpd_set_performance_state(pas->proxy_pds[i],
+							   RPMH_REGULATOR_LEVEL_MIN_SVS);
+			continue;
+		}
+
+		pas->proxy_pds_held &= ~BIT(i);
+		dev_pm_genpd_set_performance_state(pas->proxy_pds[i], 0);
+		pm_runtime_put(pas->proxy_pds[i]);
 	}
 }
 
@@ -419,12 +426,12 @@ static void qcom_pas_handover(struct qcom_q6v5 *q6v5)
 	clk_disable_unprepare(pas->xo);
 
 	/*
-	 * Keep the proxy power domains attached (runtime reference held until
-	 * qcom_pas_stop()) so genpd_suspend_noirq() never powers them off, but
-	 * drop their performance votes like upstream does at handover, so CX/MX
-	 * can collapse in system sleep. The exception is "mss": the SM8150 MPSS
-	 * firmware relies on the AP's MSS vote while it runs and crashes in
-	 * s2idle (watchdog, then an AP watchdog reset) below MIN_SVS.
+	 * Release the proxy power domains like upstream does. Holding only the
+	 * runtime reference is not enough: rpmhpd votes for the lowest non-zero
+	 * corner of an enabled domain, in the sleep set too, so CX would never
+	 * collapse. The exception is "mss": the SM8150 MPSS firmware relies on
+	 * the AP's MSS vote while it runs and crashes in s2idle (watchdog, then
+	 * an AP watchdog reset) below MIN_SVS.
 	 */
 	qcom_pas_pds_handover_levels(pas);
 }
