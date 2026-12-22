@@ -3,6 +3,7 @@
 // Copyright (c) 2020, Stephan Gerhold
 
 #include <linux/module.h>
+#include <linux/slab.h>
 #include <linux/of.h>
 #include <linux/soc/qcom/apr.h>
 #include "q6cvp.h"
@@ -40,7 +41,9 @@
 
 #define VSS_PARAM_VOCPROC_RX_CHANNEL_INFO		0x0001328F
 #define VSS_PARAM_VOCPROC_TX_CHANNEL_INFO		0x0001328E
+#define VSS_PARAM_VOCPROC_EC_REF_CHANNEL_INFO		0x00013290
 #define VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO		0x00013254
+#define VSS_PARAM_EC_REF_PORT_ENDPOINT_MEDIA_INFO	0x00013255
 #define VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO		0x00013253
 
 #define VOC_SET_MEDIA_FORMAT_PARAM_TOKEN		2
@@ -189,7 +192,8 @@ EXPORT_SYMBOL_GPL(q6cvp_session_create);
 
 struct q6voice_session *q6cvp_session_create_v3(enum q6voice_path_type path,
 						u16 tx_port, u16 rx_port,
-						u32 tx_topo, u32 rx_topo)
+						u32 tx_topo, u32 rx_topo,
+						int ec_ref_port)
 {
 	/*
 	 * According to downstream, the v3 parameters are the exact same, with
@@ -207,8 +211,13 @@ struct q6voice_session *q6cvp_session_create_v3(enum q6voice_path_type path,
 	cmd.tx_port_id = tx_port;
 	cmd.rx_port_id = rx_port;
 	cmd.profile_id = VSS_ICOMMON_CAL_NETWORK_ID_NONE;
-	cmd.vocproc_mode = VSS_IVOCPROC_VOCPROC_MODE_EC_INT_MIXING;
-	cmd.ec_ref_port_id = VSS_IVOCPROC_PORT_ID_NONE;
+	if (ec_ref_port >= 0) {
+		cmd.vocproc_mode = VSS_IVOCPROC_VOCPROC_MODE_EC_EXT_MIXING;
+		cmd.ec_ref_port_id = ec_ref_port;
+	} else {
+		cmd.vocproc_mode = VSS_IVOCPROC_VOCPROC_MODE_EC_INT_MIXING;
+		cmd.ec_ref_port_id = VSS_IVOCPROC_PORT_ID_NONE;
+	}
 
 	return q6voice_session_create(Q6VOICE_SERVICE_CVP, path, &cmd.hdr);
 }
@@ -231,7 +240,8 @@ static bool q6cvp_rx_mono(void)
 	return READ_ONCE(rx_channels) == 1;
 }
 
-int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx)
+static int __q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx,
+				     u32 param_id)
 {
 	struct vss_icommon_cmd_set_param_v2_cmd cmd;
 
@@ -245,8 +255,7 @@ int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx)
 		     + sizeof(struct vss_param_vocproc_dev_channel_info);
 
 	cmd.param_data.module_id = VSS_MODULE_CVD_GENERIC;
-	cmd.param_data.param_id = is_tx ? VSS_PARAM_VOCPROC_TX_CHANNEL_INFO
-					: VSS_PARAM_VOCPROC_RX_CHANNEL_INFO;
+	cmd.param_data.param_id = param_id;
 	cmd.param_data.param_size = sizeof(struct vss_param_vocproc_dev_channel_info);
 	cmd.param_data.reserved = 0;
 
@@ -272,9 +281,17 @@ int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx)
 
 	return q6voice_common_send(cvp, &cmd.hdr);
 }
+
+int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx)
+{
+	return __q6cvp_send_channel_info(cvp, is_tx,
+					 is_tx ? VSS_PARAM_VOCPROC_TX_CHANNEL_INFO
+					       : VSS_PARAM_VOCPROC_RX_CHANNEL_INFO);
+}
 EXPORT_SYMBOL_GPL(q6cvp_send_channel_info);
 
-int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx)
+static int __q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx,
+				     u32 param_id)
 {
 	struct vss_icommon_cmd_set_param_v2_cmd cmd;
 
@@ -288,8 +305,7 @@ int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx
 		     + sizeof(struct vss_param_endpoint_media_format_info);
 
 	cmd.param_data.module_id = VSS_MODULE_CVD_GENERIC;
-	cmd.param_data.param_id = is_tx ? VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO
-					: VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO;
+	cmd.param_data.param_id = param_id;
 	cmd.param_data.param_size = sizeof(struct vss_param_endpoint_media_format_info);
 	cmd.param_data.reserved = 0;
 
@@ -318,7 +334,107 @@ int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx
 
 	return q6voice_common_send(cvp, &cmd.hdr);
 }
+
+int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx)
+{
+	return __q6cvp_send_media_format(cvp, port_id, is_tx,
+					 is_tx ? VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO
+					       : VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO);
+}
 EXPORT_SYMBOL_GPL(q6cvp_send_media_format);
+
+/*
+ * Describe the echo reference, which is the RX (downlink) signal. Downstream
+ * sends the channel layout for every call and the port format only when the
+ * reference is taken from an AFE port (EC_EXT_MIXING).
+ */
+int q6cvp_send_ec_ref_info(struct q6voice_session *cvp, int ec_ref_port)
+{
+	int ret;
+
+	ret = __q6cvp_send_channel_info(cvp, false,
+					VSS_PARAM_VOCPROC_EC_REF_CHANNEL_INFO);
+	if (ret || ec_ref_port < 0)
+		return ret;
+
+	return __q6cvp_send_media_format(cvp, ec_ref_port, false,
+					 VSS_PARAM_EC_REF_PORT_ENDPOINT_MEDIA_INFO);
+}
+EXPORT_SYMBOL_GPL(q6cvp_send_ec_ref_info);
+
+struct vss_icommon_param_hdr {
+	__le32 module_id;
+	__le32 param_id;
+	__le16 param_size;
+	__le16 reserved;
+} __packed;
+
+struct vss_icommon_cmd_set_param_v2_raw {
+	struct apr_hdr hdr;
+	u32 mem_handle;
+	u64 mem_address;
+	u32 mem_size;
+	u8 data[];
+} __packed;
+
+#define Q6CVP_MAX_PARAM_SIZE	1024
+
+/**
+ * q6cvp_set_params() - send module calibration to a vocproc, in band
+ * @cvp: session, topology committed and not enabled yet
+ * @data: packed {module, param, u16 size, u16 0, payload padded to 4} blocks
+ * @len: length of @data
+ *
+ * One command per block, so that a refused block can be named.
+ */
+int q6cvp_set_params(struct q6voice_session *cvp, const u8 *data, size_t len)
+{
+	struct vss_icommon_cmd_set_param_v2_raw *cmd;
+	int ret = 0;
+
+	cmd = kzalloc(sizeof(*cmd) + sizeof(struct vss_icommon_param_hdr) +
+		      Q6CVP_MAX_PARAM_SIZE, GFP_KERNEL);
+	if (!cmd)
+		return -ENOMEM;
+
+	while (len) {
+		const struct vss_icommon_param_hdr *ph = (const void *)data;
+		size_t size, block;
+
+		if (len < sizeof(*ph)) {
+			ret = -EINVAL;
+			break;
+		}
+
+		size = le16_to_cpu(ph->param_size);
+		block = sizeof(*ph) + ALIGN(size, 4);
+		if (!size || size > Q6CVP_MAX_PARAM_SIZE || block > len) {
+			ret = -EINVAL;
+			break;
+		}
+
+		memset(&cmd->hdr, 0, sizeof(cmd->hdr));
+		cmd->hdr.pkt_size = sizeof(*cmd) + block;
+		cmd->hdr.opcode = VSS_ICOMMON_CMD_SET_PARAM_V2;
+		cmd->mem_size = block;
+		memcpy(cmd->data, data, block);
+
+		ret = q6voice_common_send(cvp, &cmd->hdr);
+		if (ret) {
+			dev_err(cvp->dev, "module %#x param %#x (%zu bytes) refused: %d\n",
+				le32_to_cpu(ph->module_id),
+				le32_to_cpu(ph->param_id), size, ret);
+			break;
+		}
+
+		data += block;
+		len -= block;
+	}
+
+	kfree(cmd);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(q6cvp_set_params);
 
 int q6cvp_topology_commit(struct q6voice_session *cvp)
 {
