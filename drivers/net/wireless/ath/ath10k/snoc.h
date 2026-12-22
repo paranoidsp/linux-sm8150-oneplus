@@ -7,6 +7,7 @@
 #ifndef _SNOC_H_
 #define _SNOC_H_
 
+#include <linux/completion.h>
 #include <linux/notifier.h>
 
 #include "hw.h"
@@ -55,6 +56,9 @@ enum ath10k_snoc_flags {
 	ATH10K_SNOC_FLAG_SKIP_HOST_CAP_QUIRK,
 };
 
+/* Longest wait for the modem to be powered off once it is going down */
+#define ATH10K_SNOC_MODEM_OFFLINE_TIMEOUT	(20 * HZ)
+
 struct clk_bulk_data;
 struct pwrseq_desc;
 struct regulator_bulk_data;
@@ -85,6 +89,8 @@ struct ath10k_snoc {
 	struct ath10k_qmi *qmi;
 	struct notifier_block nb;
 	void *notifier;
+	/* not completed only while the modem is being stopped */
+	struct completion modem_offline;
 	unsigned long flags;
 	bool xo_cal_supported;
 	u32 xo_cal_data;
