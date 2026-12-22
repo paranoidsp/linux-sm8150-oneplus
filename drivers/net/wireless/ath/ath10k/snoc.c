@@ -1563,10 +1563,13 @@ static int ath10k_snoc_modem_notify(struct notifier_block *nb, unsigned long act
 			set_bit(ATH10K_SNOC_FLAG_MODEM_STOPPED, &ar_snoc->flags);
 		else
 			clear_bit(ATH10K_SNOC_FLAG_MODEM_STOPPED, &ar_snoc->flags);
+		reinit_completion(&ar_snoc->modem_offline);
 		break;
 
 	case QCOM_SSR_AFTER_SHUTDOWN:
 		ath10k_dbg(ar, ATH10K_DBG_SNOC, "received modem offline event\n");
+		ath10k_qmi_reclaim_msa(ar);
+		complete_all(&ar_snoc->modem_offline);
 		break;
 
 	default:
@@ -1605,6 +1608,9 @@ static void ath10k_modem_deinit(struct ath10k *ar)
 	ret = qcom_unregister_ssr_notifier(ar_snoc->notifier, &ar_snoc->nb);
 	if (ret)
 		ath10k_err(ar, "error %d unregistering notifier\n", ret);
+
+	/* No notification can come any more: don't let anybody wait for it */
+	complete_all(&ar_snoc->modem_offline);
 }
 
 static int ath10k_setup_msa_resources(struct ath10k *ar, u32 msa_size)
@@ -1886,6 +1892,9 @@ static int ath10k_snoc_probe(struct platform_device *pdev)
 		ath10k_err(ar, "failed to initialize firmware: %d\n", ret);
 		goto err_free_irq;
 	}
+
+	init_completion(&ar_snoc->modem_offline);
+	complete_all(&ar_snoc->modem_offline);
 
 	ret = ath10k_qmi_init(ar, msa_size);
 	if (ret) {

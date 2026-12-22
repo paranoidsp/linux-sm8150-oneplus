@@ -66,19 +66,31 @@ static int ath10k_qmi_unmap_msa_permission(struct ath10k_qmi *qmi,
 {
 	struct qcom_scm_vmperm dst_perms;
 	struct ath10k *ar = qmi->ar;
+	u64 wlan_perms;
 	u64 src_perms;
 	int ret;
 
-	src_perms = BIT(QCOM_SCM_VMID_MSS_MSA) | BIT(QCOM_SCM_VMID_WLAN);
+	wlan_perms = BIT(QCOM_SCM_VMID_WLAN);
 
 	if (!mem_info->secure)
-		src_perms |= BIT(QCOM_SCM_VMID_WLAN_CE);
+		wlan_perms |= BIT(QCOM_SCM_VMID_WLAN_CE);
 
 	dst_perms.vmid = QCOM_SCM_VMID_HLOS;
 	dst_perms.perm = QCOM_SCM_PERM_RW;
 
+	src_perms = BIT(QCOM_SCM_VMID_MSS_MSA) | wlan_perms;
+
 	ret = qcom_scm_assign_mem(mem_info->addr, mem_info->size,
 				  &src_perms, &dst_perms, 1);
+	if (ret == -EINVAL) {
+		/* The source has to name the actual owners. Shutting the
+		 * modem down can revoke its own share without telling us, so
+		 * try again with the owners that survive that.
+		 */
+		src_perms = wlan_perms;
+		ret = qcom_scm_assign_mem(mem_info->addr, mem_info->size,
+					  &src_perms, &dst_perms, 1);
+	}
 	if (ret < 0)
 		ath10k_err(ar, "failed to unmap msa permissions: %d\n", ret);
 
@@ -93,11 +105,15 @@ static int ath10k_qmi_setup_msa_permissions(struct ath10k_qmi *qmi)
 	if (qmi->msa_fixed_perm)
 		return 0;
 
+	guard(mutex)(&qmi->msa_lock);
+
 	for (i = 0; i < qmi->nr_mem_region; i++) {
 		ret = ath10k_qmi_map_msa_permission(qmi, &qmi->mem_region[i]);
 		if (ret)
 			goto err_unmap;
 	}
+
+	qmi->msa_assigned = true;
 
 	return 0;
 
@@ -114,8 +130,33 @@ static void ath10k_qmi_remove_msa_permission(struct ath10k_qmi *qmi)
 	if (qmi->msa_fixed_perm)
 		return;
 
+	guard(mutex)(&qmi->msa_lock);
+
+	/* Both the WLFW service exit and the modem's restart notifier get
+	 * here; only the first one has something to take back.
+	 */
+	if (!qmi->msa_assigned)
+		return;
+
 	for (i = 0; i < qmi->nr_mem_region; i++)
 		ath10k_qmi_unmap_msa_permission(qmi, &qmi->mem_region[i]);
+
+	qmi->msa_assigned = false;
+}
+
+/**
+ * ath10k_qmi_reclaim_msa() - take the MSA regions back from a stopped modem
+ * @ar: the ath10k device
+ *
+ * Must only be called while the modem is powered off: taking the regions from
+ * a running modem, or from WLAN hardware that still does DMA, is an access
+ * violation.
+ */
+void ath10k_qmi_reclaim_msa(struct ath10k *ar)
+{
+	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
+
+	ath10k_qmi_remove_msa_permission(ar_snoc->qmi);
 }
 
 static int ath10k_qmi_msa_mem_info_send_sync_msg(struct ath10k_qmi *qmi)
@@ -898,6 +939,15 @@ static void ath10k_qmi_event_server_exit(struct ath10k_qmi *qmi)
 	struct ath10k *ar = qmi->ar;
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
 
+	/* When the whole modem goes down, the service disappears before the
+	 * modem is powered off. Let the restart notifier reclaim the MSA
+	 * regions after that; the crash dump below may read them. If it never
+	 * reports the modem as stopped, carry on as for a WLAN-only restart.
+	 */
+	if (!wait_for_completion_timeout(&ar_snoc->modem_offline,
+					 ATH10K_SNOC_MODEM_OFFLINE_TIMEOUT))
+		ath10k_warn(ar, "timed out waiting for the modem to stop\n");
+
 	ath10k_qmi_remove_msa_permission(qmi);
 	ath10k_core_free_board_files(ar);
 	if (!test_bit(ATH10K_SNOC_FLAG_UNREGISTERING, &ar_snoc->flags) &&
@@ -1080,6 +1130,7 @@ int ath10k_qmi_init(struct ath10k *ar, u32 msa_size)
 		return -ENOMEM;
 
 	qmi->ar = ar;
+	mutex_init(&qmi->msa_lock);
 	ar_snoc->qmi = qmi;
 
 	if (of_property_read_bool(dev->of_node, "qcom,msa-fixed-perm"))
