@@ -1564,6 +1564,13 @@ static int ath10k_snoc_modem_notify(struct notifier_block *nb, unsigned long act
 		else
 			clear_bit(ATH10K_SNOC_FLAG_MODEM_STOPPED, &ar_snoc->flags);
 		reinit_completion(&ar_snoc->modem_offline);
+
+		/* The copy engines are about to lose power with the modem, and
+		 * the WLFW service exit that marks the firmware as down is
+		 * handled asynchronously. Stop using them now.
+		 */
+		ath10k_snoc_fw_indication(ar, ATH10K_QMI_EVENT_FW_DOWN_IND);
+		ath10k_snoc_irq_disable(ar);
 		break;
 
 	case QCOM_SSR_AFTER_SHUTDOWN:
