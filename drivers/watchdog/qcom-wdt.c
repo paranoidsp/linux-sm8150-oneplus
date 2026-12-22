@@ -197,6 +197,11 @@ static bool early_arm;
 module_param(early_arm, bool, 0444);
 MODULE_PARM_DESC(early_arm, "Arm the watchdog at probe even if the bootloader left it stopped, so the kernel pets it until userspace opens it (see watchdog.open_timeout)");
 
+/* TEST ONLY: a hang while asleep then resets the phone too. A sleep longer than the timeout does as well. */
+static bool keep_asleep;
+module_param(keep_asleep, bool, 0644);
+MODULE_PARM_DESC(keep_asleep, "Keep the watchdog running during system sleep; only for sleeps shorter than its timeout");
+
 static int qcom_wdt_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -312,8 +317,15 @@ static int __maybe_unused qcom_wdt_suspend(struct device *dev)
 {
 	struct qcom_wdt *wdt = dev_get_drvdata(dev);
 
-	if (watchdog_active(&wdt->wdd))
+	if (!watchdog_active(&wdt->wdd))
+		return 0;
+
+	if (keep_asleep) {
+		dev_info(dev, "running during sleep, reset in %u s\n", wdt->wdd.timeout);
+		qcom_wdt_start(&wdt->wdd);
+	} else {
 		qcom_wdt_stop(&wdt->wdd);
+	}
 
 	return 0;
 }
