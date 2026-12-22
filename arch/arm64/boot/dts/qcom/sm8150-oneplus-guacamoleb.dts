@@ -837,4 +837,9 @@
 	};
 };
 
+&ufs_mem_hc {
+	/* HS-G4: thousands of PHY and data link errors, then the link is lost. Same cap as the 7T. */
+	limit-hs-gear = <3>;
+};
+
 #include "sm8150-oneplus-guacamoleb-camera.dtsi"
