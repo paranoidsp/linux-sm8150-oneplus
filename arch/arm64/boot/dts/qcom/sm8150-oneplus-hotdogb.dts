@@ -255,7 +255,16 @@
 &i2c8 {
 	status = "okay";
 	clock-frequency = <100000>;
-	/* No bq27541 on the 7T (not in the stock OOS11 DTS); its node read garbage. The PMIC FG below is the gauge. */
+
+	/*
+	 * The gauge Android uses. The vendor device tree calls it bq27541, but its registers are laid out like those of a
+	 * bq27411. No monitored-battery: it is programmed for its cell, and the driver must not write to it.
+	 */
+	gauge: fuel-gauge@55 {
+		compatible = "ti,bq27411";
+		reg = <0x55>;
+		power-supplies = <&pm8150b_charger>;
+	};
 };
 
 &i2c17 {
@@ -292,14 +301,10 @@
 &pm8150b_charger {
 	status = "okay";
 	monitored-battery = <&battery>;
+	qcom,battery-gauge = <&gauge>;
 };
 
-/* Verified tethered 2026-12-11 (boot-fg 81af7381): qcom-battery 99%, 4.34 V, 24.0 C, design 3800 mAh. */
-&pm8150b_fg {
-	status = "okay";
-	monitored-battery = <&battery>;
-	power-supplies = <&pm8150b_charger>;
-};
+/* pm8150b_fg stays off: a second battery for userspace, and its thermistor input reads 24 C whatever happens. */
 
 &tlmm {
 	/* HD1901 uses GPIO 80, whereas GM1901 uses GPIO 54. */

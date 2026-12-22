@@ -242,15 +242,12 @@
 	status = "okay";
 };
 
-&pm8150b_fg {
-	status = "okay";
-	monitored-battery = <&battery>;
-	power-supplies = <&pm8150b_charger>;
-};
+/* pm8150b_fg stays off: a second battery for userspace, and its thermistor input reads 24 C whatever happens. */
 
 &pm8150b_charger {
 	status = "okay";
 	monitored-battery = <&battery>;
+	qcom,battery-gauge = <&gauge>;
 };
 
 &i2c17 {
@@ -788,6 +785,21 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-pull-up;
+	};
+};
+
+&i2c8 {
+	status = "okay";
+	clock-frequency = <100000>;
+
+	/*
+	 * The gauge Android uses. It has the registers of a bq27541, unlike the 7T's, which has those of a bq27411.
+	 * No monitored-battery: it is programmed for its cell, and the driver must not write to it.
+	 */
+	gauge: fuel-gauge@55 {
+		compatible = "ti,bq27541";
+		reg = <0x55>;
+		power-supplies = <&pm8150b_charger>;
 	};
 };
 
