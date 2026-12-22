@@ -834,6 +834,9 @@ static inline void ath10k_snoc_irq_disable(struct ath10k *ar)
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
 	int id;
 
+	if (!test_and_clear_bit(ATH10K_SNOC_FLAG_CE_IRQS_ON, &ar_snoc->flags))
+		return;
+
 	for (id = 0; id < CE_COUNT_MAX; id++)
 		disable_irq(ar_snoc->ce_irqs[id].irq_line);
 }
@@ -842,6 +845,9 @@ static inline void ath10k_snoc_irq_enable(struct ath10k *ar)
 {
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
 	int id;
+
+	if (test_and_set_bit(ATH10K_SNOC_FLAG_CE_IRQS_ON, &ar_snoc->flags))
+		return;
 
 	for (id = 0; id < CE_COUNT_MAX; id++)
 		enable_irq(ar_snoc->ce_irqs[id].irq_line);
@@ -940,9 +946,13 @@ static int ath10k_snoc_hif_start(struct ath10k *ar)
 
 	netif_threaded_enable(ar->napi_dev);
 	ath10k_core_napi_enable(ar);
-	/* IRQs are left enabled when we restart due to a firmware crash */
-	if (!test_bit(ATH10K_SNOC_FLAG_RECOVERY, &ar_snoc->flags))
-		ath10k_snoc_irq_enable(ar);
+	/*
+	 * IRQs are left enabled when we restart due to a firmware crash;
+	 * the enable is a no-op then. Don't key it on the RECOVERY flag:
+	 * that stays set when the firmware restarted while the device was
+	 * off, and hif_stop() had disabled the IRQs.
+	 */
+	ath10k_snoc_irq_enable(ar);
 	ath10k_snoc_rx_post(ar);
 
 	clear_bit(ATH10K_SNOC_FLAG_RECOVERY, &ar_snoc->flags);
@@ -1376,6 +1386,31 @@ int ath10k_snoc_fw_indication(struct ath10k *ar, u64 type)
 	switch (type) {
 	case ATH10K_QMI_EVENT_FW_READY_IND:
 		if (test_bit(ATH10K_SNOC_FLAG_REGISTERED, &ar_snoc->flags)) {
+			bool off;
+
+			/*
+			 * The firmware came back (modem restart) while the
+			 * interface is down: there is nothing to restart, and
+			 * ath10k_core_restart() would only warn and leave the
+			 * crash flags set. Then the next hif_start() would not
+			 * re-enable the CE interrupts and Wi-Fi on fails with
+			 * htt connect -110. Clear the flags here instead.
+			 */
+			mutex_lock(&ar->conf_mutex);
+			off = ar->state == ATH10K_STATE_OFF;
+			if (off) {
+				clear_bit(ATH10K_SNOC_FLAG_RECOVERY,
+					  &ar_snoc->flags);
+				clear_bit(ATH10K_FLAG_CRASH_FLUSH,
+					  &ar->dev_flags);
+			}
+			mutex_unlock(&ar->conf_mutex);
+
+			if (off) {
+				ath10k_info(ar, "firmware ready, device off: recovery not needed\n");
+				break;
+			}
+
 			ath10k_core_start_recovery(ar);
 			break;
 		}
