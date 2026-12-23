@@ -103,12 +103,11 @@
 #define to_ngd(d)	container_of(d, struct qcom_slim_ngd, dev)
 
 struct ngd_reg_offset_data {
-	u32 offset, size;
+	u32 offset;
 };
 
 static const struct ngd_reg_offset_data ngd_v1_5_offset_info = {
 	.offset = 0x1000,
-	.size = 0x1000,
 };
 
 enum qcom_slim_ngd_state {
@@ -1549,6 +1548,8 @@ static int of_qcom_slim_ngd_register(struct device *parent,
 			return -ENOMEM;
 		}
 		ngd->id = id;
+		/* The id selects the ADSP instance, not a place in the window */
+		ngd->base = ctrl->base + data->offset;
 		ngd->pdev->dev.parent = parent;
 
 		ret = device_set_driver_override(&ngd->pdev->dev,
@@ -1567,8 +1568,6 @@ static int of_qcom_slim_ngd_register(struct device *parent,
 			kfree(ngd);
 			return ret;
 		}
-		ngd->base = ctrl->base + ngd->id * data->offset +
-					(ngd->id - 1) * data->size;
 
 		return 0;
 	}
