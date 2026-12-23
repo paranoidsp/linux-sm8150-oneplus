@@ -140,6 +140,9 @@
 #define DISPLAY_PORT_RX_6	134
 #define DISPLAY_PORT_RX_7	135
 #define USB_RX			136
+/* 137 to 168 are taken in newer kernels */
+#define SLIMBUS_7_RX		169
+#define SLIMBUS_7_TX		170
 
 #define LPASS_CLK_ID_PRI_MI2S_IBIT	1
 #define LPASS_CLK_ID_PRI_MI2S_EBIT	2
