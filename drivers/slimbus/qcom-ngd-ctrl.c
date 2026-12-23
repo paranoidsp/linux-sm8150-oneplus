@@ -88,6 +88,7 @@
 
 /* First byte of a channel message */
 #define NGD_CHAN_CLIENT_ADDR		GENMASK(4, 0)
+#define NGD_CHAN_DATA_FMT		GENMASK(7, 5)
 #define NGD_CHAN_CTRL			GENMASK(7, 6)
 #define NGD_CHAN_CTRL_REMOVE		2
 
@@ -1091,7 +1092,17 @@ static int qcom_slim_ngd_enable_stream(struct slim_stream_runtime *rt)
 		if (txn.msg->num_bytes == 0) {
 			int exp = 0, coef = 0;
 
-			wbuf[txn.msg->num_bytes++] = sdev->laddr;
+			/*
+			 * The format takes the place of the upper address
+			 * bits. Without one, send the whole address as ever.
+			 */
+			if (port->ch.data_fmt)
+				wbuf[txn.msg->num_bytes++] =
+					FIELD_PREP(NGD_CHAN_DATA_FMT, port->ch.data_fmt) |
+					FIELD_PREP(NGD_CHAN_CLIENT_ADDR,
+						   FIELD_GET(NGD_CHAN_CLIENT_ADDR, sdev->laddr));
+			else
+				wbuf[txn.msg->num_bytes++] = sdev->laddr;
 			wbuf[txn.msg->num_bytes] = rt->bps >> 2 |
 						   (port->ch.aux_fmt << 6);
 
