@@ -19,6 +19,7 @@ description:
 properties:
   compatible:
     enum:
+      - qcom,sm8150-bt-slim-ngd     # Bluetooth controller, pipes set by the ADSP
       - qcom,slim-ngd-v1.5.0        # for MSM8996
       - qcom,slim-ngd-v2.1.0        # for SDM845
 
