@@ -36,6 +36,12 @@ properties:
   vddxo-supply:
     description: VDD_XO supply regulator handle
 
+  qcom,hfp-slimbus:
+    type: boolean
+    description:
+      Call sound of a headset goes over the second SLIMbus to the audio DSP
+      instead of over the UART.
+
 required:
   - compatible
   - vddch0-supply

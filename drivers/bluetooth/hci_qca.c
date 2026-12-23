@@ -2563,6 +2563,15 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 			qcadev->support_hfp_hw_offload = true;
 	}
 
+	/*
+	 * Only for boards whose SLIMbus side is described too: with nobody
+	 * serving that bus, the first call can crash the chip's firmware.
+	 */
+	if (device_property_read_bool(&serdev->dev, "qcom,hfp-slimbus")) {
+		qcadev->support_hfp_hw_offload = true;
+		hci_set_quirk(hdev, HCI_QUIRK_SCO_OFFLOAD_BY_DEFAULT);
+	}
+
 	return 0;
 }
 
