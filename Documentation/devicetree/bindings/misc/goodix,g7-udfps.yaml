@@ -18,9 +18,13 @@ description:
 
 properties:
   compatible:
-    enum:
-      - goodix,g7-udfps
-      - oneplus,hotdog-udfps
+    oneOf:
+      - enum:
+          - goodix,g7-udfps
+          - oneplus,hotdog-udfps
+      - items:
+          - const: oneplus,guacamoleb-udfps
+          - const: oneplus,hotdog-udfps
 
   interrupts:
     maxItems: 1

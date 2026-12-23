@@ -843,3 +843,69 @@
 };
 
 #include "sm8150-oneplus-guacamoleb-camera.dtsi"
+
+/*
+ * Goodix optical fingerprint sensor under the panel, as in the stock overlay
+ * of board 18857 (goodix_fp) and as johannSo describes it for the 7T Pro. Its
+ * SPI bus (QUP0 SE3, gpio144-147) belongs to the trusted application in QSEE;
+ * Linux switches the supply (gpio101) and reset (gpio131), takes the
+ * interrupt (gpio118) and keeps the bus's pins and clocks on. spi3 stays
+ * disabled: Linux never drives it. The supply is off until /dev/goodix_fp is
+ * opened.
+ */
+/ {
+	fingerprint {
+		compatible = "oneplus,guacamoleb-udfps", "oneplus,hotdog-udfps";
+		interrupts-extended = <&tlmm 118 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&tlmm 131 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&vreg_fp_vdd>;
+
+		clocks = <&gcc GCC_QUPV3_WRAP0_S3_CLK>,
+			 <&gcc GCC_QUPV3_WRAP_0_M_AHB_CLK>,
+			 <&gcc GCC_QUPV3_WRAP_0_S_AHB_CLK>;
+		clock-names = "se", "m-ahb", "s-ahb";
+
+		pinctrl-0 = <&fp_irq_default &fp_reset_default &qup_spi3_default>;
+		pinctrl-names = "default";
+	};
+
+	/* The module refuses every trusted application and listener by default. */
+	qseecom-compat {
+		compatible = "omamobile,qseecom-compat";
+		memory-region = <&qseecom_mem>;
+	};
+
+	vreg_fp_vdd: regulator-fp-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "fp_vdd";
+		gpio = <&tlmm 101 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+
+		pinctrl-0 = <&fp_vdd_default>;
+		pinctrl-names = "default";
+	};
+};
+
+&tlmm {
+	fp_irq_default: fp-irq-default-state {
+		pins = "gpio118";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-disable;
+	};
+
+	fp_reset_default: fp-reset-default-state {
+		pins = "gpio131";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	fp_vdd_default: fp-vdd-default-state {
+		pins = "gpio101";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-down;
+	};
+};
