@@ -86,6 +86,7 @@
 		clocks = <&camcc CAM_CC_MCLK1_CLK>;
 		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
 		assigned-clock-rates = <19200000>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
 
 		vio-supply = <&vreg_l1c_1p8>;
 		vana-supply = <&vreg_bob>;
@@ -199,6 +200,7 @@
 		clocks = <&camcc CAM_CC_MCLK2_CLK>;
 		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
 		assigned-clock-rates = <19200000>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
 
 		vio-supply = <&vreg_l1c_1p8>;
 		vana-supply = <&vreg_bob>;
