@@ -167,7 +167,7 @@
 			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
 			alignment = <0x0 0x400000>;
 			size = <0x0 0x1000000>;
-			reusable;
+			no-map;
 		};
 
 		ramoops: ramoops@a9800000 {
