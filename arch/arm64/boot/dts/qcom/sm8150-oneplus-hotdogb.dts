@@ -172,6 +172,24 @@
 			no-map;
 		};
 
+		/* rest of the bootloader's splash region, 0x9c000000-0x9e400000; fb_mem covers the start */
+		splash_rest_mem: memory@9c9e4000 {
+			reg = <0x0 0x9c9e4000 0x0 0x1a1c000>;
+			no-map;
+		};
+
+		/* bootloader log */
+		bootloader_log_mem: memory@9fff7000 {
+			reg = <0x0 0x9fff7000 0x0 0x9000>;
+			no-map;
+		};
+
+		/* OnePlus parameters (1 MiB) and MTP area (11 MiB) */
+		param_mem: memory@ac200000 {
+			reg = <0x0 0xac200000 0x0 0xc00000>;
+			no-map;
+		};
+
 		/* FastRPC remote heap for the SLPI sensors PD (as sdm845.dtsi; pmaports 0010/0011 do the same in sm8150.dtsi). */
 		fastrpc {
 			compatible = "shared-dma-pool";
