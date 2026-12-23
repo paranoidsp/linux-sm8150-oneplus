@@ -1272,9 +1272,15 @@ static struct qcom_icc_bcm bcm_acv = {
 	.nodes = { &ebi },
 };
 
+/*
+ * Keep the memory at its lowest level during sleep instead of dropping its
+ * last vote: on SM8750 the phone resets about 77 s after such a sleep. Not
+ * known whether SM8150 needs it.
+ */
 static struct qcom_icc_bcm bcm_mc0 = {
 	.name = "MC0",
 	.keepalive = true,
+	.sleep_floor = true,
 	.num_nodes = 1,
 	.nodes = { &ebi },
 };
