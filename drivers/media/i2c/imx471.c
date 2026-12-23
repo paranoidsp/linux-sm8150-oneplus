@@ -239,7 +239,7 @@ static const struct imx471_reg imx471_init_regs[] = {
 	{ 0xabb9, 0x01 },
 };
 
-static const struct imx471_reg mode_1748x1748_regs[] = {
+static const struct imx471_reg mode_1740x1748_regs[] = {
 	{ 0x0112, 0x0a },
 	{ 0x0113, 0x0a },
 	{ 0x0114, 0x03 },
@@ -265,15 +265,15 @@ static const struct imx471_reg mode_1748x1748_regs[] = {
 	{ 0x3f4c, 0x81 },
 	{ 0x3f4d, 0x81 },
 	{ 0x0408, 0x01 },
-	{ 0x0409, 0x22 },
+	{ 0x0409, 0x26 },
 	{ 0x040a, 0x00 },
 	{ 0x040b, 0x00 },
 	{ 0x040c, 0x06 },
-	{ 0x040d, 0xd4 },
+	{ 0x040d, 0xcc },
 	{ 0x040e, 0x06 },
 	{ 0x040f, 0xd4 },
 	{ 0x034c, 0x06 },
-	{ 0x034d, 0xd4 },
+	{ 0x034d, 0xcc },
 	{ 0x034e, 0x06 },
 	{ 0x034f, 0xd4 },
 	{ 0x0301, 0x06 },
@@ -301,9 +301,14 @@ static const struct imx471_reg mode_1748x1748_regs[] = {
 
 /* Supported sensor mode configurations */
 static const struct imx471_mode supported_mode = {
-	.width = 1748,
+	/*
+	 * 8 columns fewer than the sensor's 1748: a packed RAW10 line is then
+	 * 2176 bytes after the receiver's padding to 16, a multiple of 64.
+	 * The Adreno GPU cannot import a buffer with any other line length.
+	 */
+	.width = 1740,
 	.height = 1748,
-	.hblank = 812,
+	.hblank = 820,
 	.vblank = 270,
 	.vblank_min = 270,
 	.vblank_max = 63787,
@@ -311,8 +316,8 @@ static const struct imx471_mode supported_mode = {
 	.link_freq_idx = 0,
 	.code = MEDIA_BUS_FMT_SRGGB10_1X10,
 	.reg_list = {
-		.num_of_regs = ARRAY_SIZE(mode_1748x1748_regs),
-		.regs = mode_1748x1748_regs,
+		.num_of_regs = ARRAY_SIZE(mode_1740x1748_regs),
+		.regs = mode_1740x1748_regs,
 	},
 };
 
