@@ -23,6 +23,10 @@
 #define SLIM_MAX_RX_PORTS 13
 #define WCD934X_DEFAULT_MCLK_RATE	9600000
 
+/* Channels of the call sound on the Bluetooth bus */
+#define BT_SCO_RX_CHANNEL	157
+#define BT_SCO_TX_CHANNEL	161
+
 struct sm8150_snd_data {
 	struct snd_soc_jack jack;
 	bool jack_setup;
@@ -31,6 +35,7 @@ struct sm8150_snd_data {
 	bool stream_prepared[AFE_PORT_MAX];
 	struct snd_soc_card *card;
 	uint32_t quat_tdm_clk_count;
+	unsigned int bt_sco_rate;
 	struct sdw_stream_runtime *sruntime[AFE_PORT_MAX];
 };
 
@@ -45,6 +50,77 @@ static const struct {
 	{.rx = {7}}, /* TL */
 };
 
+static const char * const bt_sco_rate_text[] = { "8000", "16000" };
+static const unsigned int bt_sco_rates[] = { 8000, 16000 };
+static SOC_ENUM_SINGLE_EXT_DECL(bt_sco_rate_enum, bt_sco_rate_text);
+
+static int bt_sco_rate_get(struct snd_kcontrol *kcontrol,
+			   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_card *card = snd_kcontrol_chip(kcontrol);
+	struct sm8150_snd_data *data = snd_soc_card_get_drvdata(card);
+
+	ucontrol->value.enumerated.item[0] = data->bt_sco_rate;
+
+	return 0;
+}
+
+static int bt_sco_rate_put(struct snd_kcontrol *kcontrol,
+			   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_card *card = snd_kcontrol_chip(kcontrol);
+	struct sm8150_snd_data *data = snd_soc_card_get_drvdata(card);
+	unsigned int item = ucontrol->value.enumerated.item[0];
+
+	if (item >= ARRAY_SIZE(bt_sco_rates))
+		return -EINVAL;
+	if (data->bt_sco_rate == item)
+		return 0;
+
+	data->bt_sco_rate = item;
+
+	return 1;
+}
+
+/* Has to match the codec of the radio link: 8000 for CVSD, 16000 for mSBC */
+static const struct snd_kcontrol_new bt_sco_controls[] = {
+	SOC_ENUM_EXT("BT SCO Rate", bt_sco_rate_enum,
+		     bt_sco_rate_get, bt_sco_rate_put),
+};
+
+static bool sm8150_is_bt_link(struct snd_soc_pcm_runtime *rtd)
+{
+	int id = snd_soc_rtd_to_cpu(rtd, 0)->id;
+
+	return rtd->dai_link->no_pcm &&
+	       (id == SLIMBUS_7_RX || id == SLIMBUS_7_TX);
+}
+
+static int sm8150_bt_dai_init(struct snd_soc_pcm_runtime *rtd)
+{
+	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+	unsigned int rx_ch = BT_SCO_RX_CHANNEL, tx_ch = BT_SCO_TX_CHANNEL;
+
+	if (snd_soc_rtd_to_cpu(rtd, 0)->id == SLIMBUS_7_RX)
+		return snd_soc_dai_set_channel_map(codec_dai, 0, NULL, 1, &rx_ch);
+
+	return snd_soc_dai_set_channel_map(codec_dai, 1, &tx_ch, 0, NULL);
+}
+
+/* Only a card with a Bluetooth link gets the rate control */
+static int sm8150_late_probe(struct snd_soc_card *card)
+{
+	struct snd_soc_pcm_runtime *rtd;
+
+	for_each_card_rtds(card, rtd) {
+		if (sm8150_is_bt_link(rtd))
+			return snd_soc_add_card_controls(card, bt_sco_controls,
+							 ARRAY_SIZE(bt_sco_controls));
+	}
+
+	return 0;
+}
+
 static int sm8150_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				     struct snd_pcm_hw_params *params)
 {
@@ -53,6 +129,17 @@ static int sm8150_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	struct snd_interval *channels = hw_param_interval(params,
 					SNDRV_PCM_HW_PARAM_CHANNELS);
 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
+
+	if (sm8150_is_bt_link(rtd)) {
+		struct sm8150_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+
+		rate->min = rate->max = bt_sco_rates[data->bt_sco_rate];
+		channels->min = channels->max = 1;
+		snd_mask_none(fmt);
+		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+
+		return 0;
+	}
 
 	rate->min = rate->max = 48000;
 	channels->min = channels->max = 2;
@@ -208,6 +295,7 @@ static int sm8150_snd_hw_params(struct snd_pcm_substream *substream,
 		ret = sm8150_tdm_snd_hw_params(substream, params);
 		break;
 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
+	case SLIMBUS_7_RX...SLIMBUS_7_TX:
 		ret = sm8150_slim_snd_hw_params(substream, params);
 		break;
 	default:
@@ -298,6 +386,10 @@ static int sm8150_dai_init(struct snd_soc_pcm_runtime *rtd)
 		pdata->slim_port_setup = true;
 
 		break;
+	case SLIMBUS_7_RX...SLIMBUS_7_TX:
+		if (!link->no_pcm)
+			return 0;
+		return sm8150_bt_dai_init(rtd);
 	default:
 		break;
 	}
@@ -342,6 +434,7 @@ static int sm8150_snd_startup(struct snd_pcm_substream *substream)
 		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
 		break;
 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
+	case SLIMBUS_7_RX...SLIMBUS_7_TX:
 		break;
 	default:
 		pr_err("%s: invalid dai id 0x%x\n", __func__, cpu_dai->id);
@@ -372,6 +465,7 @@ static void sm8150_snd_shutdown(struct snd_pcm_substream *substream)
 			0, SNDRV_PCM_STREAM_PLAYBACK);
 		break;
 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
+	case SLIMBUS_7_RX...SLIMBUS_7_TX:
 		break;
 	default:
 		pr_err("%s: invalid dai id 0x%x\n", __func__, cpu_dai->id);
@@ -475,6 +569,7 @@ static int sm8150_platform_probe(struct platform_device *pdev)
 	card->driver_name = DRIVER_NAME;
 	card->dev = dev;
 	card->owner = THIS_MODULE;
+	card->late_probe = sm8150_late_probe;
 	dev_set_drvdata(dev, card);
 	ret = qcom_snd_parse_of(card);
 	if (ret)
