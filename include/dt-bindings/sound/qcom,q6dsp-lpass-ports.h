@@ -156,6 +156,9 @@
 #define LPI_MI2S_TX_5		150
 #define LPI_MI2S_RX_6		151
 #define LPI_MI2S_TX_6		152
+/* 153 to 168 are taken in newer kernels */
+#define SLIMBUS_7_RX		169
+#define SLIMBUS_7_TX		170
 
 #define LPASS_CLK_ID_PRI_MI2S_IBIT	1
 #define LPASS_CLK_ID_PRI_MI2S_EBIT	2
