@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 #include <linux/spinlock.h>
 #include "q6afe.h"
 #include "q6cvp.h"
@@ -21,6 +22,9 @@
 struct q6voice_path_runtime {
 	struct q6voice_session *sessions[Q6VOICE_SERVICE_COUNT];
 	unsigned int started;
+	u32 tx_topo;
+	bool cal_pending;
+	bool no_tx_processing;
 };
 
 struct q6voice_path {
@@ -32,6 +36,7 @@ struct q6voice_path {
 	/* Serialize access to voice path session */
 	struct mutex lock;
 	struct q6voice_path_runtime *runtime;
+	struct delayed_work cal_work;
 };
 
 struct q6voice {
@@ -65,6 +70,10 @@ MODULE_PARM_DESC(ec_ref, "describe the echo reference to the vocproc");
 static bool ec_ref_ext;
 module_param(ec_ref_ext, bool, 0644);
 MODULE_PARM_DESC(ec_ref_ext, "take the echo reference from the RX AFE port (needs ec_ref)");
+
+static unsigned int tx_cal_delay_ms;
+module_param(tx_cal_delay_ms, uint, 0644);
+MODULE_PARM_DESC(tx_cal_delay_ms, "send tx_cal this long after the voice path started (0 = before)");
 
 #define Q6VOICE_CAL_MAGIC	0x43563651	/* "Q6VC" */
 #define Q6VOICE_CAL_VERSION	1
@@ -160,7 +169,7 @@ static struct q6voice_session *session_create_v3(struct device *dev,
 
 	cvp = session_setup_v3(type, tx_port, rx_port, tx_topo, rx_topo);
 	if (IS_ERR(cvp) || tx_topo == VSS_IVOCPROC_TOPOLOGY_ID_NONE ||
-	    !q6voice_tx_cal_name(name, sizeof(name)))
+	    READ_ONCE(tx_cal_delay_ms) || !q6voice_tx_cal_name(name, sizeof(name)))
 		return cvp;
 
 	ret = q6voice_send_tx_cal(dev, cvp, tx_topo, name);
@@ -210,16 +219,18 @@ static int q6voice_path_start(struct q6voice_path *p)
 
 	cvp = p->runtime->sessions[Q6VOICE_SERVICE_CVP];
 	if (!cvp) {
+		p->runtime->tx_topo = p->runtime->no_tx_processing ?
+				      VSS_IVOCPROC_TOPOLOGY_ID_NONE : p->tx_topo;
 		if (p->v->cvd_v2_3)
 			cvp = session_create_v3(dev, p->type,
 						q6afe_get_port_id(p->tx_port),
 						q6afe_get_port_id(p->rx_port),
-						p->tx_topo, p->rx_topo);
+						p->runtime->tx_topo, p->rx_topo);
 		else
 			cvp = session_create(p->type,
 					     q6afe_get_port_id(p->tx_port),
 					     q6afe_get_port_id(p->rx_port),
-					     p->tx_topo, p->rx_topo);
+					     p->runtime->tx_topo, p->rx_topo);
 
 		if (IS_ERR(cvp))
 			return PTR_ERR(cvp);
@@ -251,6 +262,13 @@ static int q6voice_path_start(struct q6voice_path *p)
 	if (ret) {
 		dev_err(dev, "failed to start voice: %d\n", ret);
 		goto start_err;
+	}
+
+	if (p->v->cvd_v2_3 && READ_ONCE(tx_cal_delay_ms) &&
+	    p->runtime->tx_topo != VSS_IVOCPROC_TOPOLOGY_ID_NONE) {
+		p->runtime->cal_pending = true;
+		mod_delayed_work(system_wq, &p->cal_work,
+				 msecs_to_jiffies(READ_ONCE(tx_cal_delay_ms)));
 	}
 
 	return ret;
@@ -324,6 +342,53 @@ static void q6voice_path_stop(struct q6voice_path *p)
 		dev_err(dev, "failed to disable cvp: %d\n", ret);
 }
 
+/*
+ * Some calibration is refused until sound flows. Send it into the running
+ * path; if it is refused even then, start again with no TX processing, since
+ * an uncalibrated canceller keeps the microphone silent.
+ */
+static void q6voice_cal_work(struct work_struct *work)
+{
+	struct q6voice_path *p = container_of(to_delayed_work(work),
+					      struct q6voice_path, cal_work);
+	struct device *dev = p->v->dev;
+	struct q6voice_path_runtime *runtime;
+	char name[64];
+	int ret;
+
+	mutex_lock(&p->lock);
+	runtime = p->runtime;
+	if (!runtime || runtime->started != 3 || !runtime->cal_pending)
+		goto out;
+	runtime->cal_pending = false;
+
+	if (!q6voice_tx_cal_name(name, sizeof(name)))
+		goto out;
+
+	ret = q6voice_send_tx_cal(dev, runtime->sessions[Q6VOICE_SERVICE_CVP],
+				  runtime->tx_topo, name);
+	if (!ret) {
+		dev_info(dev, "voice TX topology %#x calibrated while running\n",
+			 runtime->tx_topo);
+		goto out;
+	}
+
+	dev_err(dev, "voice TX calibration failed while running (%d), using no TX processing\n",
+		ret);
+	q6voice_path_stop(p);
+	q6voice_session_release(runtime->sessions[Q6VOICE_SERVICE_CVP]);
+	runtime->sessions[Q6VOICE_SERVICE_CVP] = NULL;
+	runtime->no_tx_processing = true;
+	ret = q6voice_path_start(p);
+	if (ret) {
+		/* As after a failed start: there is nothing left to stop */
+		runtime->started &= ~BIT(true);
+		dev_err(dev, "failed to restart path %d: %d\n", p->type, ret);
+	}
+out:
+	mutex_unlock(&p->lock);
+}
+
 static void q6voice_path_destroy(struct q6voice_path *p)
 {
 	struct q6voice_path_runtime *runtime = p->runtime;
@@ -347,8 +412,11 @@ int q6voice_stop(struct q6voice *v, enum q6voice_path_type path, bool capture)
 	if (!p->runtime || !(p->runtime->started & BIT(capture)))
 		goto out;
 
-	if (p->runtime->started == 3)
+	if (p->runtime->started == 3) {
+		p->runtime->cal_pending = false;
+		cancel_delayed_work(&p->cal_work);
 		q6voice_path_stop(p);
+	}
 
 	p->runtime->started &= ~BIT(capture);
 
@@ -380,6 +448,7 @@ static void q6voice_free(void *data)
 			q6voice_path_destroy(p);
 		}
 		mutex_unlock(&p->lock);
+		cancel_delayed_work_sync(&p->cal_work);
 		mutex_destroy(&p->lock);
 	}
 }
@@ -405,6 +474,7 @@ struct q6voice *q6voice_create(struct device *dev, bool cvd_v2_3)
 		p->tx_topo = VSS_IVOCPROC_TOPOLOGY_ID_TX_SM_ECNS;
 		p->rx_topo = VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT;
 		mutex_init(&p->lock);
+		INIT_DELAYED_WORK(&p->cal_work, q6voice_cal_work);
 	}
 
 	ret = devm_add_action(dev, q6voice_free, v);
