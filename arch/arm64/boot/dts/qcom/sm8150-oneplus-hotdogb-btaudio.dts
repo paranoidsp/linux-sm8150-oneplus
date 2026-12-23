@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/* Test only, see sm8150-oneplus-btaudio.dtsi */
+
+#include "sm8150-oneplus-hotdogb.dts"
+#include "sm8150-oneplus-btaudio.dtsi"
