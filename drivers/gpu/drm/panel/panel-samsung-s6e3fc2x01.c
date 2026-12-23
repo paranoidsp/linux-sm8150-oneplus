@@ -426,7 +426,8 @@ static ssize_t hbm_store(struct device *dev, struct device_attribute *attr,
 		goto out;
 	}
 	ret = s6e3fc2x01_set_hbm(ctx, on);
-	if (on)
+	if (ctx->hbm)
+		/* Also after a failed off: the work then tries again. */
 		mod_delayed_work(system_wq, &ctx->hbm_off_work, msecs_to_jiffies(timeout));
 	else
 		cancel_delayed_work(&ctx->hbm_off_work);
