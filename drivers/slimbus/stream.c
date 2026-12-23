@@ -252,7 +252,7 @@ int slim_stream_prepare(struct slim_stream_runtime *rt,
 		port->id = port_id;
 		port->ch.prrate = prrate;
 		port->ch.id = cfg->chs[i];
-		port->ch.data_fmt = SLIM_CH_DATA_FMT_NOT_DEFINED;
+		port->ch.data_fmt = cfg->data_fmt;
 		port->ch.aux_fmt = SLIM_CH_AUX_FMT_NOT_APPLICABLE;
 		port->ch.state = SLIM_CH_STATE_ALLOCATED;
 
