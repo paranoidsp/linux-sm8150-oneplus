@@ -293,6 +293,18 @@ static int hci_enhanced_setup_sync(struct hci_dev *hdev, void *data)
 
 	bt_dev_dbg(hdev, "hcon %p", conn);
 
+	if (hci_test_quirk(hdev, HCI_QUIRK_SCO_OFFLOAD_BY_DEFAULT) &&
+	    !conn->codec.data_path && hdev->get_data_path_id) {
+		__u8 data_path;
+
+		if (!hdev->get_data_path_id(hdev, &data_path))
+			conn->codec.data_path = data_path;
+
+		/* Nobody else can code mSBC once the sound bypasses the host */
+		if (conn->codec.data_path && conn->codec.id == BT_CODEC_TRANSPARENT)
+			conn->codec.id = BT_CODEC_MSBC;
+	}
+
 	configure_datapath_sync(hdev, &conn->codec);
 
 	conn->state = BT_CONNECT;

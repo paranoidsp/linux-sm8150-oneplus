@@ -378,6 +378,14 @@ enum {
 	 */
 	HCI_QUIRK_BROKEN_READ_PAGE_SCAN_TYPE,
 
+	/* When this quirk is set, call sound goes over the controller's own
+	 * audio path even if user space didn't ask for one, and the controller
+	 * codes mSBC itself. The driver must provide get_data_path_id.
+	 *
+	 * This quirk must be set before hci_register_dev is called.
+	 */
+	HCI_QUIRK_SCO_OFFLOAD_BY_DEFAULT,
+
 	__HCI_NUM_QUIRKS,
 };
 
