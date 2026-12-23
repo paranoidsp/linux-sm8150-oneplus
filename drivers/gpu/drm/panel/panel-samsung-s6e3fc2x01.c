@@ -7,11 +7,13 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/regulator/consumer.h>
 #include <linux/swab.h>
 #include <linux/backlight.h>
+#include <linux/workqueue.h>
 
 #include <video/mipi_display.h>
 
@@ -27,7 +29,23 @@ struct samsung_s6e3fc2x01 {
 	struct mipi_dsi_device *dsi;
 	struct regulator_bulk_data *supplies;
 	struct gpio_desc *reset_gpio;
+
+	/* High brightness mode for the under-display fingerprint sensor */
+	struct mutex hbm_lock;		/* enabled, hbm, panel commands */
+	struct delayed_work hbm_off_work;
+	bool enabled;
+	bool hbm;
 };
+
+/*
+ * The optical fingerprint sensor under this panel sees the finger by the
+ * panel's own light. HBM lights the whole panel, heats it and ages it, so it
+ * never stays on by itself: it ends hbm_timeout_ms after the last write of 1.
+ */
+static unsigned int hbm_timeout_ms = 3000;
+module_param(hbm_timeout_ms, uint, 0644);
+MODULE_PARM_DESC(hbm_timeout_ms,
+		 "Turn the fingerprint HBM off this long after it was last requested (100-5000 ms)");
 
 static const struct regulator_bulk_data s6e3fc2x01_supplies[] = {
 	{ .supply = "vddio" },
@@ -163,6 +181,11 @@ static int s6e3fc2x01_enable(struct drm_panel *panel)
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
 	s6e3fc2x01_test_key_off_lvl1(&dsi_ctx);
 
+	mutex_lock(&ctx->hbm_lock);
+	ctx->enabled = !dsi_ctx.accum_err;
+	ctx->hbm = false;
+	mutex_unlock(&ctx->hbm_lock);
+
 	return dsi_ctx.accum_err;
 }
 
@@ -199,6 +222,13 @@ static int s6e3fc2x01_off(struct samsung_s6e3fc2x01 *ctx)
 static int s6e3fc2x01_disable(struct drm_panel *panel)
 {
 	struct samsung_s6e3fc2x01 *ctx = to_samsung_s6e3fc2x01(panel);
+
+	/* The panel loses HBM with its power; no HBM command after this. */
+	mutex_lock(&ctx->hbm_lock);
+	ctx->enabled = false;
+	ctx->hbm = false;
+	mutex_unlock(&ctx->hbm_lock);
+	cancel_delayed_work_sync(&ctx->hbm_off_work);
 
 	s6e3fc2x01_off(ctx);
 
@@ -267,23 +297,151 @@ static const struct drm_panel_funcs samsung_s6e3fc2x01_panel_funcs = {
 static int s6e3fc2x01_panel_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct samsung_s6e3fc2x01 *ctx = mipi_dsi_get_drvdata(dsi);
 	u16 brightness = backlight_get_brightness(bl);
-	int err;
+	int err = 0;
+
+	/* During HBM the level is the sequence's; HBM off restores this one. */
+	mutex_lock(&ctx->hbm_lock);
+	if (ctx->hbm)
+		goto out;
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	err = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
 	if (err < 0)
-		return err;
+		goto out;
 
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-
-	return 0;
+	err = 0;
+out:
+	mutex_unlock(&ctx->hbm_lock);
+	return err;
 }
 
 static const struct backlight_ops s6e3fc2x01_panel_bl_ops = {
 	.update_status = s6e3fc2x01_panel_bl_update_status,
 };
+
+/* Stock hbm-on-command-5, the level OxygenOS uses for the fingerprint. */
+static void s6e3fc2x01_hbm_on_seq(struct mipi_dsi_multi_context *dsi_ctx)
+{
+	s6e3fc2x01_test_key_on_lvl2(dsi_ctx);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x08);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb7, 0x12);
+	s6e3fc2x01_test_key_off_lvl2(dsi_ctx);
+	mipi_dsi_msleep(dsi_ctx, 16);
+	s6e3fc2x01_test_key_on_lvl2(dsi_ctx);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb7, 0x00, 0x01, 0x5b);
+	s6e3fc2x01_test_key_off_lvl2(dsi_ctx);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0xe0);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, 0x03, 0xff);
+	mipi_dsi_msleep(dsi_ctx, 14);
+	s6e3fc2x01_test_key_on_lvl2(dsi_ctx);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbd, 0x00, 0x00);
+	s6e3fc2x01_test_key_off_lvl2(dsi_ctx);
+	s6e3fc2x01_test_key_on_lvl2(dsi_ctx);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb7, 0x00, 0x01, 0x53);
+	s6e3fc2x01_test_key_off_lvl2(dsi_ctx);
+}
+
+/* Stock hbm-off-command; it leaves the brightness alone, so restore it after. */
+static void s6e3fc2x01_hbm_off_seq(struct mipi_dsi_multi_context *dsi_ctx)
+{
+	s6e3fc2x01_test_key_on_lvl2(dsi_ctx);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbd, 0x00, 0x02);
+	s6e3fc2x01_test_key_off_lvl2(dsi_ctx);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
+}
+
+/* Called with hbm_lock held and the panel enabled. */
+static int s6e3fc2x01_set_hbm(struct samsung_s6e3fc2x01 *ctx, bool on)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	struct mipi_dsi_device *dsi = ctx->dsi;
+
+	if (ctx->hbm == on)
+		return 0;
+
+	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	if (on) {
+		s6e3fc2x01_hbm_on_seq(&dsi_ctx);
+	} else {
+		s6e3fc2x01_hbm_off_seq(&dsi_ctx);
+		if (!dsi_ctx.accum_err)
+			dsi_ctx.accum_err =
+				mipi_dsi_dcs_set_display_brightness_large(dsi,
+					backlight_get_brightness(ctx->panel.backlight));
+	}
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	/* After a failed sequence, count HBM as on so that the timeout ends it. */
+	ctx->hbm = on || dsi_ctx.accum_err;
+
+	return dsi_ctx.accum_err;
+}
+
+static void s6e3fc2x01_hbm_off_work(struct work_struct *work)
+{
+	struct samsung_s6e3fc2x01 *ctx =
+		container_of(to_delayed_work(work), struct samsung_s6e3fc2x01, hbm_off_work);
+	int ret = 0;
+
+	mutex_lock(&ctx->hbm_lock);
+	if (ctx->enabled)
+		ret = s6e3fc2x01_set_hbm(ctx, false);
+	mutex_unlock(&ctx->hbm_lock);
+
+	if (ret)
+		dev_err(&ctx->dsi->dev, "HBM off failed: %d\n", ret);
+}
+
+static ssize_t hbm_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct samsung_s6e3fc2x01 *ctx = dev_get_drvdata(dev);
+	bool on;
+
+	mutex_lock(&ctx->hbm_lock);
+	on = ctx->hbm;
+	mutex_unlock(&ctx->hbm_lock);
+
+	return sysfs_emit(buf, "%d\n", on);
+}
+
+static ssize_t hbm_store(struct device *dev, struct device_attribute *attr,
+			 const char *buf, size_t count)
+{
+	struct samsung_s6e3fc2x01 *ctx = dev_get_drvdata(dev);
+	unsigned int timeout = clamp(READ_ONCE(hbm_timeout_ms), 100U, 5000U);
+	bool on;
+	int ret;
+
+	ret = kstrtobool(buf, &on);
+	if (ret)
+		return ret;
+
+	mutex_lock(&ctx->hbm_lock);
+	if (!ctx->enabled) {
+		ret = -EBUSY;	/* the panel is off: nothing to light */
+		goto out;
+	}
+	ret = s6e3fc2x01_set_hbm(ctx, on);
+	if (on)
+		mod_delayed_work(system_wq, &ctx->hbm_off_work, msecs_to_jiffies(timeout));
+	else
+		cancel_delayed_work(&ctx->hbm_off_work);
+out:
+	mutex_unlock(&ctx->hbm_lock);
+
+	return ret ?: count;
+}
+static DEVICE_ATTR_RW(hbm);
+
+static struct attribute *s6e3fc2x01_attrs[] = {
+	&dev_attr_hbm.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(s6e3fc2x01);
 
 static struct backlight_device *
 s6e3fc2x01_create_backlight(struct mipi_dsi_device *dsi)
@@ -328,6 +486,11 @@ static int s6e3fc2x01_probe(struct mipi_dsi_device *dsi)
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
 
+	ret = devm_mutex_init(dev, &ctx->hbm_lock);
+	if (ret)
+		return ret;
+	INIT_DELAYED_WORK(&ctx->hbm_off_work, s6e3fc2x01_hbm_off_work);
+
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO_BURST |
@@ -362,6 +525,7 @@ static void s6e3fc2x01_remove(struct mipi_dsi_device *dsi)
 		dev_err(&dsi->dev, "Failed to detach from DSI host: %d\n", ret);
 
 	drm_panel_remove(&ctx->panel);
+	cancel_delayed_work_sync(&ctx->hbm_off_work);
 }
 
 static const struct of_device_id s6e3fc2x01_of_match[] = {
@@ -376,6 +540,7 @@ static struct mipi_dsi_driver s6e3fc2x01_driver = {
 	.driver = {
 		.name = "panel-samsung-s6e3fc2x01",
 		.of_match_table = s6e3fc2x01_of_match,
+		.dev_groups = s6e3fc2x01_groups,
 	},
 };
 module_mipi_dsi_driver(s6e3fc2x01_driver);
