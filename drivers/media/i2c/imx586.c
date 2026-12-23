@@ -333,7 +333,7 @@ static const struct imx586_reg imx586_init_regs[] = {
 	{ 0x0106, 0x01 },
 };
 
-static const struct imx586_reg mode_4000x3000_regs[] = {
+static const struct imx586_reg mode_3992x3000_regs[] = {
 	{ 0x0112, 0x0a },
 	{ 0x0113, 0x0a },
 	{ 0x0114, 0x02 },
@@ -362,15 +362,15 @@ static const struct imx586_reg mode_4000x3000_regs[] = {
 	{ 0x0404, 0x00 },
 	{ 0x0405, 0x10 },
 	{ 0x0408, 0x00 },
-	{ 0x0409, 0x00 },
+	{ 0x0409, 0x04 },
 	{ 0x040a, 0x00 },
 	{ 0x040b, 0x00 },
 	{ 0x040c, 0x0f },
-	{ 0x040d, 0xa0 },
+	{ 0x040d, 0x98 },
 	{ 0x040e, 0x0b },
 	{ 0x040f, 0xb8 },
 	{ 0x034c, 0x0f },
-	{ 0x034d, 0xa0 },
+	{ 0x034d, 0x98 },
 	{ 0x034e, 0x0b },
 	{ 0x034f, 0xb8 },
 	{ 0x0301, 0x05 },
@@ -432,9 +432,14 @@ static const struct imx586_reg mode_4000x3000_regs[] = {
 
 /* Supported sensor mode configurations */
 static const struct imx586_mode supported_mode = {
-	.width = 4000,
+	/*
+	 * 8 columns fewer than the sensor's 4000: a packed RAW10 line is then
+	 * 4992 bytes after the receiver's padding to 16, a multiple of 64.
+	 * The Adreno GPU cannot import a buffer with any other line length.
+	 */
+	.width = 3992,
 	.height = 3000,
-	.hblank = 3872,
+	.hblank = 3880,
 	.vblank = 66,
 	.vblank_min = 57,
 	.vblank_max = 62535,
@@ -442,8 +447,8 @@ static const struct imx586_mode supported_mode = {
 	.link_freq_idx = 0,
 	.code = MEDIA_BUS_FMT_SRGGB10_1X10,
 	.reg_list = {
-		.num_of_regs = ARRAY_SIZE(mode_4000x3000_regs),
-		.regs = mode_4000x3000_regs,
+		.num_of_regs = ARRAY_SIZE(mode_3992x3000_regs),
+		.regs = mode_3992x3000_regs,
 	},
 };
 
@@ -821,7 +826,7 @@ static int imx586_get_selection(struct v4l2_subdev *sd,
 	case V4L2_SEL_TGT_CROP_BOUNDS:
 	case V4L2_SEL_TGT_CROP_DEFAULT:
 	case V4L2_SEL_TGT_CROP:
-		/* The 4000x3000 mode bins the complete 8000x6000 array 2x2. */
+		/* The mode bins the complete 8000x6000 array 2x2. */
 		sel->r = (struct v4l2_rect) { 0, 0, 8000, 6000 };
 		return 0;
 	default:
@@ -890,7 +895,7 @@ static int imx586_start_streaming(struct imx586 *imx586)
 		return ret;
 	}
 
-	dev_info(imx586->dev, "streaming 4000x3000 RAW10 over three-trio C-PHY\n");
+	dev_info(imx586->dev, "streaming 3992x3000 RAW10 over three-trio C-PHY\n");
 
 	return 0;
 }
