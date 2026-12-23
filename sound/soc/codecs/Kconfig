@@ -306,6 +306,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_LPASS_MACRO_COMMON
 	imply SND_SOC_LPASS_RX_MACRO
 	imply SND_SOC_LPASS_TX_MACRO
+	imply SND_SOC_WCN3990_SLIM
 	imply SND_SOC_WM0010
 	imply SND_SOC_WM1250_EV1
 	imply SND_SOC_WM2000
@@ -2474,6 +2475,14 @@ config SND_SOC_WCD939X_SDW
 	help
 	  The WCD9390/9395 is a audio codec IC Integrated in
 	  Qualcomm SoCs like SM8650.
+
+config SND_SOC_WCN3990_SLIM
+	tristate "Qualcomm WCN3990/WCN3998 SLIMbus audio"
+	depends on SLIMBUS
+	help
+	  Audio interface of the WCN3990 family of Bluetooth chips, for call
+	  sound that goes to a headset through the audio DSP. The Bluetooth
+	  driver powers the chip and loads its firmware.
 
 config SND_SOC_WM0010
 	tristate
