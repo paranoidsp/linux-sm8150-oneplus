@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Test only: call sound to a Bluetooth headset over the second SLIMbus.
+ * Included by the -btaudio device trees, not by the regular ones.
+ */
+
+&bluetooth {
+	qcom,hfp-slimbus;
+};
+
+&soc {
+	slimbam_bt: dma-controller@17204000 {
+		compatible = "qcom,bam-v1.7.4", "qcom,bam-v1.7.0";
+		reg = <0 0x17204000 0 0x20000>;
+		interrupts = <GIC_SPI 292 IRQ_TYPE_LEVEL_HIGH>;
+		#dma-cells = <1>;
+		iommus = <&apps_smmu 0x1b53 0x0>;
+		num-channels = <31>;
+		qcom,controlled-remotely;
+		qcom,ee = <1>;
+		qcom,num-ees = <2>;
+	};
+
+	slim_bt: slim-ngd@17240000 {
+		compatible = "qcom,sm8150-bt-slim-ngd";
+		reg = <0 0x17240000 0 0x2c000>;
+		interrupts = <GIC_SPI 291 IRQ_TYPE_LEVEL_HIGH>;
+		/* names the engine; the ADSP assigns the pipes */
+		dmas = <&slimbam_bt 3>, <&slimbam_bt 4>;
+		dma-names = "rx", "tx";
+		iommus = <&apps_smmu 0x1b53 0x0>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		slim@3 {
+			reg = <3>;
+			#address-cells = <2>;
+			#size-cells = <0>;
+
+			wcn3998_ifd: ifd@0,0 {
+				compatible = "slim217,220";
+				reg = <0 0>;
+			};
+
+			wcn3998_codec: codec@1,0 {
+				compatible = "slim217,220";
+				reg = <1 0>;
+				#sound-dai-cells = <1>;
+			};
+		};
+	};
+};
+
+&q6afedai {
+	dai@169 {
+		reg = <SLIMBUS_7_RX>;
+	};
+
+	dai@170 {
+		reg = <SLIMBUS_7_TX>;
+	};
+};
+
+&sound {
+	btplay-dai-link {
+		link-name = "Bluetooth Playback";
+
+		cpu {
+			sound-dai = <&q6afedai SLIMBUS_7_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&wcn3998_codec 0>;
+		};
+	};
+
+	btcap-dai-link {
+		link-name = "Bluetooth Capture";
+
+		cpu {
+			sound-dai = <&q6afedai SLIMBUS_7_TX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&wcn3998_codec 1>;
+		};
+	};
+};
