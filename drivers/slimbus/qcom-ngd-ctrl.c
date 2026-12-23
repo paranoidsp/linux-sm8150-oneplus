@@ -2,6 +2,7 @@
 // Copyright (c) 2011-2017, The Linux Foundation. All rights reserved.
 // Copyright (c) 2018, Linaro Limited
 
+#include <linux/bitfield.h>
 #include <linux/irq.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
@@ -30,6 +31,8 @@
 #define	NGD_CFG_TX_MSGQ_EN	BIT(2)
 #define	NGD_STATUS		0x4
 #define NGD_LADDR		BIT(1)
+#define NGD_MSGQ_RX_PIPE	GENMASK(9, 2)
+#define NGD_MSGQ_SUPPORTED	BIT(10)
 #define	NGD_RX_MSGQ_CFG		0x8
 #define	NGD_INT_EN		0x10
 #define	NGD_INT_RECFG_DONE	BIT(24)
@@ -104,10 +107,16 @@
 
 struct ngd_reg_offset_data {
 	u32 offset;
+	bool hw_pipes;	/* the DMA pipe numbers are in NGD_STATUS */
 };
 
 static const struct ngd_reg_offset_data ngd_v1_5_offset_info = {
 	.offset = 0x1000,
+};
+
+static const struct ngd_reg_offset_data sm8150_bt_offset_info = {
+	.offset = 0x1000,
+	.hw_pipes = true,
 };
 
 enum qcom_slim_ngd_state {
@@ -145,6 +154,7 @@ struct qcom_slim_ngd {
 };
 
 struct qcom_slim_ngd_ctrl {
+	const struct ngd_reg_offset_data *data;
 	struct slim_framer framer;
 	struct slim_controller ctrl;
 	struct qcom_slim_ngd_qmi qmi;
@@ -570,6 +580,11 @@ static int qcom_slim_ngd_tx_msg_post(struct qcom_slim_ngd_ctrl *ctrl,
 	int index, offset;
 
 	spin_lock_irqsave(&ctrl->tx_buf_lock, flags);
+	if (!ctrl->dma_tx_channel) {
+		spin_unlock_irqrestore(&ctrl->tx_buf_lock, flags);
+		return -ESHUTDOWN;
+	}
+
 	offset = buf - ctrl->tx_base;
 	index = offset/SLIM_MSGQ_BUF_LEN;
 
@@ -670,12 +685,57 @@ static int qcom_slim_ngd_post_rx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 	return 0;
 }
 
+static bool qcom_slim_ngd_match_pipe(struct dma_chan *chan, void *pipe)
+{
+	return chan->chan_id == *(unsigned int *)pipe;
+}
+
+/*
+ * The pipes of the message queues are fixed on the audio codec's controller
+ * and come from the device tree. On the Bluetooth controller the ADSP
+ * assigns them: the register names the RX pipe, TX is the next one.
+ */
+static struct dma_chan *qcom_slim_ngd_request_chan(struct qcom_slim_ngd_ctrl *ctrl,
+						   const char *name)
+{
+	struct device_node *np;
+	struct dma_chan *chan;
+	dma_cap_mask_t mask;
+	unsigned int pipe;
+	u32 status;
+
+	if (!ctrl->data->hw_pipes)
+		return dma_request_chan(ctrl->dev, name);
+
+	status = readl_relaxed(ctrl->ngd->base + NGD_STATUS);
+	if (!(status & NGD_MSGQ_SUPPORTED)) {
+		dev_err(ctrl->dev, "no message queue, status %#x\n", status);
+		return ERR_PTR(-EOPNOTSUPP);
+	}
+
+	pipe = FIELD_GET(NGD_MSGQ_RX_PIPE, status);
+	if (!strcmp(name, "tx"))
+		pipe++;
+
+	np = of_parse_phandle(ctrl->dev->of_node, "dmas", 0);
+	if (!np)
+		return ERR_PTR(-ENODEV);
+
+	dma_cap_zero(mask);
+	dma_cap_set(DMA_SLAVE, mask);
+	chan = __dma_request_channel(&mask, qcom_slim_ngd_match_pipe, &pipe, np);
+	of_node_put(np);
+	dev_dbg(ctrl->dev, "%s message queue on pipe %u\n", name, pipe);
+
+	return chan ?: ERR_PTR(-EBUSY);
+}
+
 static int qcom_slim_ngd_init_rx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 {
 	struct device *dev = ctrl->dev;
 	int ret, size;
 
-	ctrl->dma_rx_channel = dma_request_chan(dev, "rx");
+	ctrl->dma_rx_channel = qcom_slim_ngd_request_chan(ctrl, "rx");
 	if (IS_ERR(ctrl->dma_rx_channel)) {
 		dev_err(dev, "Failed to request RX dma channel");
 		ret = PTR_ERR(ctrl->dma_rx_channel);
@@ -713,7 +773,7 @@ static int qcom_slim_ngd_init_tx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 	int ret = 0;
 	int size;
 
-	ctrl->dma_tx_channel = dma_request_chan(dev, "tx");
+	ctrl->dma_tx_channel = qcom_slim_ngd_request_chan(ctrl, "tx");
 	if (IS_ERR(ctrl->dma_tx_channel)) {
 		dev_err(dev, "Failed to request TX dma channel");
 		ret = PTR_ERR(ctrl->dma_tx_channel);
@@ -1152,13 +1212,17 @@ static int qcom_slim_ngd_exit_dma(struct qcom_slim_ngd_ctrl *ctrl)
 	return 0;
 }
 
-static void qcom_slim_ngd_setup(struct qcom_slim_ngd_ctrl *ctrl)
+static int qcom_slim_ngd_setup(struct qcom_slim_ngd_ctrl *ctrl)
 {
 	u32 cfg = readl_relaxed(ctrl->ngd->base);
+	int ret;
 
 	if (ctrl->state == QCOM_SLIM_NGD_CTRL_DOWN ||
-		ctrl->state == QCOM_SLIM_NGD_CTRL_ASLEEP)
-		qcom_slim_ngd_init_dma(ctrl);
+		ctrl->state == QCOM_SLIM_NGD_CTRL_ASLEEP) {
+		ret = qcom_slim_ngd_init_dma(ctrl);
+		if (ret)
+			return ret;
+	}
 
 	/* By default enable message queues */
 	cfg |= NGD_CFG_RX_MSGQ_EN;
@@ -1169,6 +1233,8 @@ static void qcom_slim_ngd_setup(struct qcom_slim_ngd_ctrl *ctrl)
 		cfg |= NGD_CFG_ENABLE;
 
 	writel_relaxed(cfg, ctrl->ngd->base);
+
+	return 0;
 }
 
 static int qcom_slim_ngd_power_up(struct qcom_slim_ngd_ctrl *ctrl)
@@ -1209,8 +1275,7 @@ static int qcom_slim_ngd_power_up(struct qcom_slim_ngd_ctrl *ctrl)
 			dev_info(ctrl->dev, "Subsys restart: ADSP active framer\n");
 			return 0;
 		}
-		qcom_slim_ngd_setup(ctrl);
-		return 0;
+		return qcom_slim_ngd_setup(ctrl);
 	}
 
 	/*
@@ -1224,7 +1289,9 @@ static int qcom_slim_ngd_power_up(struct qcom_slim_ngd_ctrl *ctrl)
 
 	writel_relaxed(rx_msgq|SLIM_RX_MSGQ_TIMEOUT_VAL,
 				ngd->base + NGD_RX_MSGQ_CFG);
-	qcom_slim_ngd_setup(ctrl);
+	ret = qcom_slim_ngd_setup(ctrl);
+	if (ret)
+		return ret;
 
 	time_left = wait_for_completion_timeout(&ctrl->reconf, HZ);
 	if (!time_left) {
@@ -1438,6 +1505,9 @@ static const struct of_device_id qcom_slim_ngd_dt_match[] = {
 	},{
 		.compatible = "qcom,slim-ngd-v2.1.0",
 		.data = &ngd_v1_5_offset_info,
+	}, {
+		.compatible = "qcom,sm8150-bt-slim-ngd",
+		.data = &sm8150_bt_offset_info,
 	},
 	{}
 };
@@ -1517,14 +1587,10 @@ static void slim_pd_status(int state, char *svc_path, void *priv)
 static int of_qcom_slim_ngd_register(struct device *parent,
 				     struct qcom_slim_ngd_ctrl *ctrl)
 {
-	const struct ngd_reg_offset_data *data;
 	struct qcom_slim_ngd *ngd;
-	const struct of_device_id *match;
 	u32 id;
 	int ret;
 
-	match = of_match_node(qcom_slim_ngd_dt_match, parent->of_node);
-	data = match->data;
 	for_each_available_child_of_node_scoped(parent->of_node, node) {
 		if (of_property_read_u32(node, "reg", &id))
 			continue;
@@ -1540,7 +1606,7 @@ static int of_qcom_slim_ngd_register(struct device *parent,
 		}
 		ngd->id = id;
 		/* The id selects the ADSP instance, not a place in the window */
-		ngd->base = ctrl->base + data->offset;
+		ngd->base = ctrl->base + ctrl->data->offset;
 		ngd->pdev->dev.parent = parent;
 
 		ret = device_set_driver_override(&ngd->pdev->dev,
@@ -1612,6 +1678,10 @@ static int qcom_slim_ngd_ctrl_probe(struct platform_device *pdev)
 	ctrl = devm_kzalloc(dev, sizeof(*ctrl), GFP_KERNEL);
 	if (!ctrl)
 		return -ENOMEM;
+
+	ctrl->data = of_device_get_match_data(dev);
+	if (!ctrl->data)
+		return -EINVAL;
 
 	dev_set_drvdata(dev, ctrl);
 
