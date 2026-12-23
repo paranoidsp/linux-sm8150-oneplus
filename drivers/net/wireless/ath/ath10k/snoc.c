@@ -834,9 +834,6 @@ static inline void ath10k_snoc_irq_disable(struct ath10k *ar)
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
 	int id;
 
-	if (!test_and_clear_bit(ATH10K_SNOC_FLAG_CE_IRQS_ON, &ar_snoc->flags))
-		return;
-
 	for (id = 0; id < CE_COUNT_MAX; id++)
 		disable_irq(ar_snoc->ce_irqs[id].irq_line);
 }
@@ -845,9 +842,6 @@ static inline void ath10k_snoc_irq_enable(struct ath10k *ar)
 {
 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
 	int id;
-
-	if (test_and_set_bit(ATH10K_SNOC_FLAG_CE_IRQS_ON, &ar_snoc->flags))
-		return;
 
 	for (id = 0; id < CE_COUNT_MAX; id++)
 		enable_irq(ar_snoc->ce_irqs[id].irq_line);
@@ -946,13 +940,9 @@ static int ath10k_snoc_hif_start(struct ath10k *ar)
 
 	netif_threaded_enable(ar->napi_dev);
 	ath10k_core_napi_enable(ar);
-	/*
-	 * IRQs are left enabled when we restart due to a firmware crash;
-	 * the enable is a no-op then. Don't key it on the RECOVERY flag:
-	 * that stays set when the firmware restarted while the device was
-	 * off, and hif_stop() had disabled the IRQs.
-	 */
-	ath10k_snoc_irq_enable(ar);
+	/* IRQs are left enabled when we restart due to a firmware crash */
+	if (!test_bit(ATH10K_SNOC_FLAG_RECOVERY, &ar_snoc->flags))
+		ath10k_snoc_irq_enable(ar);
 	ath10k_snoc_rx_post(ar);
 
 	clear_bit(ATH10K_SNOC_FLAG_RECOVERY, &ar_snoc->flags);
@@ -1386,31 +1376,6 @@ int ath10k_snoc_fw_indication(struct ath10k *ar, u64 type)
 	switch (type) {
 	case ATH10K_QMI_EVENT_FW_READY_IND:
 		if (test_bit(ATH10K_SNOC_FLAG_REGISTERED, &ar_snoc->flags)) {
-			bool off;
-
-			/*
-			 * The firmware came back (modem restart) while the
-			 * interface is down: there is nothing to restart, and
-			 * ath10k_core_restart() would only warn and leave the
-			 * crash flags set. Then the next hif_start() would not
-			 * re-enable the CE interrupts and Wi-Fi on fails with
-			 * htt connect -110. Clear the flags here instead.
-			 */
-			mutex_lock(&ar->conf_mutex);
-			off = ar->state == ATH10K_STATE_OFF;
-			if (off) {
-				clear_bit(ATH10K_SNOC_FLAG_RECOVERY,
-					  &ar_snoc->flags);
-				clear_bit(ATH10K_FLAG_CRASH_FLUSH,
-					  &ar->dev_flags);
-			}
-			mutex_unlock(&ar->conf_mutex);
-
-			if (off) {
-				ath10k_info(ar, "firmware ready, device off: recovery not needed\n");
-				break;
-			}
-
 			ath10k_core_start_recovery(ar);
 			break;
 		}
@@ -1563,19 +1528,10 @@ static int ath10k_snoc_modem_notify(struct notifier_block *nb, unsigned long act
 			set_bit(ATH10K_SNOC_FLAG_MODEM_STOPPED, &ar_snoc->flags);
 		else
 			clear_bit(ATH10K_SNOC_FLAG_MODEM_STOPPED, &ar_snoc->flags);
-		reinit_completion(&ar_snoc->modem_offline);
-
-		/* The copy engines are about to lose power with the modem, and
-		 * the WLFW service exit that marks the firmware as down is
-		 * handled asynchronously. Stop using them now.
-		 */
-		ath10k_snoc_fw_indication(ar, ATH10K_QMI_EVENT_FW_DOWN_IND);
-		ath10k_snoc_irq_disable(ar);
 		break;
 
 	case QCOM_SSR_AFTER_SHUTDOWN:
 		ath10k_dbg(ar, ATH10K_DBG_SNOC, "received modem offline event\n");
-		complete_all(&ar_snoc->modem_offline);
 		break;
 
 	default:
@@ -1614,9 +1570,6 @@ static void ath10k_modem_deinit(struct ath10k *ar)
 	ret = qcom_unregister_ssr_notifier(ar_snoc->notifier, &ar_snoc->nb);
 	if (ret)
 		ath10k_err(ar, "error %d unregistering notifier\n", ret);
-
-	/* No notification can come any more: don't let anybody wait for it */
-	complete_all(&ar_snoc->modem_offline);
 }
 
 static int ath10k_setup_msa_resources(struct ath10k *ar, u32 msa_size)
@@ -1898,9 +1851,6 @@ static int ath10k_snoc_probe(struct platform_device *pdev)
 		ath10k_err(ar, "failed to initialize firmware: %d\n", ret);
 		goto err_free_irq;
 	}
-
-	init_completion(&ar_snoc->modem_offline);
-	complete_all(&ar_snoc->modem_offline);
 
 	ret = ath10k_qmi_init(ar, msa_size);
 	if (ret) {

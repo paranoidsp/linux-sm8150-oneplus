@@ -324,15 +324,6 @@ static int ath10k_install_key(struct ath10k_vif *arvif,
 	if (ret)
 		return ret;
 
-	/* WCN3990 firmware never confirms the removal of a pairwise key
-	 * (WMI_CIPHER_NONE). Waiting for it only held up every disconnect
-	 * and every roam by 3 s with the link already down. Group keys are
-	 * replaced instead of removed, and that is confirmed.
-	 */
-	if (QCA_REV_WCN3990(ar) && cmd == DISABLE_KEY &&
-	    !(flags & WMI_KEY_GROUP))
-		return 0;
-
 	time_left = wait_for_completion_timeout(&ar->install_key_done, 3 * HZ);
 	if (time_left == 0)
 		return -ETIMEDOUT;
@@ -5205,13 +5196,6 @@ static int ath10k_start(struct ieee80211_hw *hw)
 	switch (ar->state) {
 	case ATH10K_STATE_OFF:
 		ar->state = ATH10K_STATE_ON;
-		/* A restart that failed, or was cut short by ath10k_stop(),
-		 * never reaches ath10k_reconfig_complete(). Starting from
-		 * scratch ends it; if it stayed pending, the next firmware
-		 * crash would be ignored.
-		 */
-		atomic_set(&ar->fail_cont_count, 0);
-		atomic_set(&ar->pending_recovery, 0);
 		break;
 	case ATH10K_STATE_RESTARTING:
 		ar->state = ATH10K_STATE_RESTARTED;
@@ -10099,16 +10083,7 @@ int ath10k_mac_register(struct ath10k *ar)
 	ieee80211_hw_set(ar->hw, CONNECTION_MONITOR);
 	ieee80211_hw_set(ar->hw, SUPPORTS_PER_STA_GTK);
 	ieee80211_hw_set(ar->hw, WANT_MONITOR_VIF);
-
-	/* The WCN3990 firmware can't follow its AP to another channel: about
-	 * 10 s after the vdev restart its station power save monitor asserts,
-	 * even with power save off, and takes the whole modem down. Without
-	 * this flag mac80211 disconnects instead and userspace reconnects on
-	 * the new channel.
-	 */
-	if (ar->hw_rev != ATH10K_HW_WCN3990)
-		ieee80211_hw_set(ar->hw, CHANCTX_STA_CSA);
-
+	ieee80211_hw_set(ar->hw, CHANCTX_STA_CSA);
 	ieee80211_hw_set(ar->hw, QUEUE_CONTROL);
 	ieee80211_hw_set(ar->hw, SUPPORTS_TX_FRAG);
 	ieee80211_hw_set(ar->hw, REPORTS_LOW_ACK);
