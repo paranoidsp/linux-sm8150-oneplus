@@ -22,9 +22,14 @@
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 
-/* The range the maker's camera table uses, of the 0..1023 the chips take. */
-#define VCM_FOCUS_MAX		400
-#define VCM_FOCUS_DEFAULT	0
+/*
+ * Low is far, high is near; the chips take 0..1023. Measured on a OnePlus 7
+ * with the LC898217XC: 2 m is sharpest at 280, a hand's width still gets
+ * sharper at 780. The maker's table ends at 400, too early for anything near.
+ */
+#define VCM_FOCUS_MIN		150
+#define VCM_FOCUS_MAX		1000
+#define VCM_FOCUS_DEFAULT	260
 #define VCM_PARK_STEP		16
 #define VCM_POWER_DELAY_US	10000
 /* The LC898217XC needs far longer than 30 ms after power-on; the 7T Pro port waits this long. */
@@ -296,7 +301,7 @@ static int vcm_probe(struct i2c_client *client)
 
 	v4l2_ctrl_handler_init(&vcm->ctrls, 1);
 	vcm->focus = v4l2_ctrl_new_std(&vcm->ctrls, &vcm_ctrl_ops,
-				       V4L2_CID_FOCUS_ABSOLUTE, 0,
+				       V4L2_CID_FOCUS_ABSOLUTE, VCM_FOCUS_MIN,
 				       VCM_FOCUS_MAX, 1, VCM_FOCUS_DEFAULT);
 	if (vcm->ctrls.error) {
 		ret = vcm->ctrls.error;
