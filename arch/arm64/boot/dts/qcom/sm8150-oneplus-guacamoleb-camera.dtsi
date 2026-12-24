@@ -49,7 +49,29 @@
 	};
 };
 
+/* The focus motor's own power switch. */
+&{/} {
+	guacamoleb_cam_rear_vaf: regulator-camera-rear-vaf {
+		compatible = "regulator-fixed";
+		regulator-name = "camera-rear-vaf";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&vreg_bob>;
+		gpio = <&tlmm 35 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&guacamoleb_cam_rear_vaf_pin>;
+	};
+};
+
 &tlmm {
+	guacamoleb_cam_rear_vaf_pin: guacamoleb-cam-rear-vaf-state {
+		pins = "gpio35";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	guacamoleb_cam_rear_vdig_pin: guacamoleb-cam-rear-vdig-state {
 		pins = "gpio24";
 		function = "gpio";
@@ -77,9 +99,21 @@
 };
 
 &cci0_i2c1 {
+	/* The motor is made for 400 kHz. */
+	clock-frequency = <400000>;
+
+	/* LC898217XC at 0x72 or AK7374 at 0x0c: the driver finds out which. */
+	guacamoleb_rear_lens: lens@72 {
+		compatible = "oneplus,imx586-vcm";
+		reg = <0x72>;
+		vdd-supply = <&guacamoleb_cam_rear_vaf>;
+		vio-supply = <&vreg_l1c_1p8>;
+	};
+
 	camera@1a {
 		compatible = "sony,imx586";
 		reg = <0x1a>;
+		lens-focus = <&guacamoleb_rear_lens>;
 		orientation = <1>;
 		rotation = <90>;
 
