@@ -27,7 +27,9 @@
 #define VCM_FOCUS_DEFAULT	0
 #define VCM_PARK_STEP		16
 #define VCM_POWER_DELAY_US	10000
-#define VCM_READY_RETRIES	20
+/* The LC898217XC needs far longer than 30 ms after power-on; the 7T Pro port waits this long. */
+#define VCM_READY_RETRIES	80
+#define VCM_READY_DELAY_US	5000
 
 struct vcm_reg {
 	u8 addr;
@@ -139,17 +141,21 @@ static int vcm_start_chip(struct oneplus_vcm *vcm)
 	const struct vcm_chip *chip = vcm->chip;
 	unsigned int i;
 	int ret = 0;
-	u8 val;
+	u8 val = 0xff;
 
 	if (chip->wait_status_zero) {
 		for (i = 0; i < VCM_READY_RETRIES; i++) {
 			ret = vcm_read(vcm, chip, chip->reg_status, &val);
 			if (!ret && !val)
 				break;
-			usleep_range(1000, 1500);
+			usleep_range(VCM_READY_DELAY_US, VCM_READY_DELAY_US + 500);
 		}
-		if (i == VCM_READY_RETRIES)
+		if (i == VCM_READY_RETRIES) {
+			dev_warn_ratelimited(&vcm->client->dev,
+					     "still busy, status 0x%02x\n", val);
 			return ret ? ret : -EBUSY;
+		}
+		dev_dbg(&vcm->client->dev, "ready after %u reads\n", i + 1);
 	}
 
 	for (i = 0; i < chip->num_init; i++) {
