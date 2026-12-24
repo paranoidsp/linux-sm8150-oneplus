@@ -1076,6 +1076,8 @@ static int rpmhpd_probe(struct platform_device *pdev)
 		rpmhpds[i]->pd.power_off = rpmhpd_power_off;
 		rpmhpds[i]->pd.power_on = rpmhpd_power_on;
 		rpmhpds[i]->pd.set_performance_state = rpmhpd_set_performance_state;
+		/* A device in the awake path (a running DSP) keeps its rail in system sleep */
+		rpmhpds[i]->pd.flags |= GENPD_FLAG_ACTIVE_WAKEUP;
 		pm_genpd_init(&rpmhpds[i]->pd, NULL, true);
 
 		data->domains[i] = &rpmhpds[i]->pd;

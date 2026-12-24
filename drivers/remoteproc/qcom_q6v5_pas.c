@@ -420,7 +420,7 @@ static void qcom_pas_handover(struct qcom_q6v5 *q6v5)
 
 	/*
 	 * Keep the proxy power domains attached (runtime reference held until
-	 * qcom_pas_stop()) so genpd_suspend_noirq() never powers them off, but
+	 * qcom_pas_stop(), system sleep covered by qcom_pas_suspend()), but
 	 * drop their performance votes like upstream does at handover, so CX/MX
 	 * can collapse in system sleep. The exception is "mss": the SM8150 MPSS
 	 * firmware relies on the AP's MSS vote while it runs and crashes in
@@ -1644,12 +1644,35 @@ static const struct of_device_id qcom_pas_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, qcom_pas_of_match);
 
+/*
+ * A remoteproc keeps running while the system sleeps. The runtime references
+ * on its power domains don't count there: genpd_suspend_noirq() powers a
+ * domain off as soon as all its devices are suspended. Put the domains in the
+ * awake path, so that they stay as they are under a running remoteproc.
+ */
+static int qcom_pas_suspend(struct device *dev)
+{
+	struct qcom_pas *pas = dev_get_drvdata(dev);
+	int i;
+
+	if (!pas->proxy_pds_held)
+		return 0;
+
+	for (i = 0; i < pas->proxy_pd_count; i++)
+		device_set_awake_path(pas->proxy_pds[i]);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(qcom_pas_pm_ops, qcom_pas_suspend, NULL);
+
 static struct platform_driver qcom_pas_driver = {
 	.probe = qcom_pas_probe,
 	.remove = qcom_pas_remove,
 	.driver = {
 		.name = "qcom_q6v5_pas",
 		.of_match_table = qcom_pas_of_match,
+		.pm = pm_sleep_ptr(&qcom_pas_pm_ops),
 	},
 };
 
