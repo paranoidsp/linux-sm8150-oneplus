@@ -16,6 +16,12 @@ enum q6voice_path_type {
 
 struct q6voice;
 
+/* What an AFE port runs at; all zero: the default of the phone's own ports */
+struct q6voice_port_format {
+	unsigned int rate;
+	unsigned int channels;
+};
+
 struct q6voice *q6voice_create(struct device *dev, bool cvd_v2_3);
 int q6voice_start(struct q6voice *v, enum q6voice_path_type path, bool capture);
 int q6voice_stop(struct q6voice *v, enum q6voice_path_type path, bool capture);
@@ -24,6 +30,9 @@ int q6voice_get_port(struct q6voice *v, enum q6voice_path_type path,
 		     bool capture);
 void q6voice_set_port(struct q6voice *v, enum q6voice_path_type path,
 		      bool capture, int index);
+void q6voice_set_port_format(struct q6voice *v, enum q6voice_path_type path,
+			     bool capture,
+			     const struct q6voice_port_format *fmt);
 
 u32 q6voice_get_topology(struct q6voice *v, enum q6voice_path_type path,
 			 bool capture);
