@@ -11,6 +11,7 @@
 #include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
 
@@ -1315,6 +1316,29 @@ error_free_hdlr:
 	return ret;
 }
 
+/* Keep the focus motor powered while the sensor is, and only then. */
+static void imx586_link_lens(struct imx586 *imx586)
+{
+	struct device_node *np;
+	struct i2c_client *lens;
+
+	np = of_parse_phandle(imx586->dev->of_node, "lens-focus", 0);
+	if (!np)
+		return;
+
+	lens = of_find_i2c_device_by_node(np);
+	of_node_put(np);
+	if (!lens) {
+		dev_warn(imx586->dev, "focus motor not found\n");
+		return;
+	}
+
+	if (!device_link_add(imx586->dev, &lens->dev, DL_FLAG_PM_RUNTIME |
+			     DL_FLAG_STATELESS))
+		dev_warn(imx586->dev, "can't link the focus motor\n");
+	put_device(&lens->dev);
+}
+
 /**
  * imx586_probe() - I2C client device binding
  * @client: pointer to i2c client device
@@ -1347,6 +1371,8 @@ static int imx586_probe(struct i2c_client *client)
 	}
 
 	mutex_init(&imx586->mutex);
+
+	imx586_link_lens(imx586);
 
 	ret = imx586_power_on(imx586->dev);
 	if (ret) {
