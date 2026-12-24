@@ -2,9 +2,11 @@
 // Copyright (c) 2012-2017, The Linux Foundation. All rights reserved.
 // Copyright (c) 2020, Stephan Gerhold
 
+#include <linux/cleanup.h>
 #include <linux/limits.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/slab.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
@@ -25,16 +27,68 @@ static enum q6voice_path_type q6voice_get_path(unsigned int dai_id)
 	return Q6VOICE_PATH_COUNT;
 }
 
+/*
+ * The voice service resamples between the call and the port, so it has to know
+ * what the port runs at. The phone's own ports run at the default, 48 kHz. A
+ * Bluetooth headset's run at 8 or 16 kHz mono, which the card's fixup knows.
+ */
+static int q6voice_dai_port_format(struct snd_soc_pcm_runtime *fe, int stream,
+				   struct q6voice_port_format *fmt)
+{
+	struct snd_soc_dpcm *dpcm;
+
+	memset(fmt, 0, sizeof(*fmt));
+
+	for_each_dpcm_be(fe, stream, dpcm) {
+		struct snd_soc_pcm_runtime *be = dpcm->be;
+		int id = snd_soc_rtd_to_cpu(be, 0)->id;
+		int ret;
+
+		if ((id != SLIMBUS_7_RX && id != SLIMBUS_7_TX) ||
+		    !be->dai_link->be_hw_params_fixup)
+			continue;
+
+		struct snd_pcm_hw_params *params __free(kfree) =
+			kzalloc_obj(*params, GFP_KERNEL);
+		if (!params)
+			return -ENOMEM;
+
+		_snd_pcm_hw_params_any(params);
+		ret = be->dai_link->be_hw_params_fixup(be, params);
+		if (ret)
+			return ret;
+
+		fmt->rate = params_rate(params);
+		fmt->channels = params_channels(params);
+	}
+
+	return 0;
+}
+
 static int q6voice_dai_startup(struct snd_pcm_substream *substream,
 			       struct snd_soc_dai *dai)
 {
 	struct q6voice *v = snd_soc_dai_get_drvdata(dai);
 	enum q6voice_path_type path = q6voice_get_path(dai->driver->id);
+	struct q6voice_port_format fmt;
+	int ret;
 
 	if (path == Q6VOICE_PATH_COUNT) {
 		dev_err(dai->dev, "Invalid DAI ID %u\n", dai->driver->id);
 		return -EINVAL;
 	}
+
+	ret = q6voice_dai_port_format(snd_soc_substream_to_rtd(substream),
+				      substream->stream, &fmt);
+	if (ret)
+		return ret;
+
+	if (fmt.rate)
+		dev_info(dai->dev, "%s port runs at %u Hz, %u ch\n",
+			 substream->stream == SNDRV_PCM_STREAM_CAPTURE ? "TX" : "RX",
+			 fmt.rate, fmt.channels);
+
+	q6voice_set_port_format(v, path, substream->stream, &fmt);
 
 	return q6voice_start(v, path, substream->stream);
 }
