@@ -315,6 +315,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= sm8150-xiaomi-vayu-huaxing.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-hdk.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8150-oneplus-guacamole.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8150-oneplus-guacamoleb.dtb
+dtb-$(CONFIG_ARCH_QCOM)	+= sm8150-oneplus-guacamoleb-venus.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8150-oneplus-hotdogb.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-mtp.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= sm8250-samsung-r8q.dtb

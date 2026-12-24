@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Test only: the regular OnePlus 7 tree plus the video codec (Venus, IRIS1).
+ *
+ * The node is the one of the Surface Duo (Bryson, linuxduobench), except for
+ * the power domain that follows the clock: the stock clock driver ties the
+ * codec's clock to vdd_mm, which is MMCX. Registers, clocks, resets and streams
+ * are the same in the stock OnePlus tree (qcom,vidc@aa00000).
+ */
+
+#include "sm8150-oneplus-guacamoleb.dts"
+#include <dt-bindings/clock/qcom,videocc-sm8150.h>
+
+&{/soc@0} {
+	venus: video-codec@aa00000 {
+		compatible = "qcom,sm8150-venus";
+		reg = <0 0x0aa00000 0 0x100000>;
+		interrupts = <GIC_SPI 174 IRQ_TYPE_LEVEL_HIGH>;
+
+		power-domains = <&videocc VENUS_GDSC>,
+				<&videocc VCODEC0_GDSC>,
+				<&videocc VCODEC1_GDSC>,
+				<&rpmhpd SM8150_MMCX>;
+		power-domain-names = "venus", "vcodec0", "vcodec1", "mmcx";
+		operating-points-v2 = <&venus_opp_table>;
+
+		clocks = <&gcc GCC_VIDEO_AXI0_CLK>,
+			 <&videocc VIDEO_CC_MVSC_CORE_CLK>,
+			 <&videocc VIDEO_CC_MVS0_CORE_CLK>,
+			 <&gcc GCC_VIDEO_AXIC_CLK>,
+			 <&gcc GCC_VIDEO_AXI1_CLK>,
+			 <&videocc VIDEO_CC_MVS1_CORE_CLK>;
+		clock-names = "iface", "core", "vcodec0_core",
+			      "axic", "axi1", "vcodec1_core";
+
+		interconnects = <&gem_noc MASTER_AMPSS_M0 0 &config_noc SLAVE_VENUS_CFG 0>,
+				<&mmss_noc MASTER_VIDEO_P0 0 &mc_virt SLAVE_EBI_CH0 0>;
+		interconnect-names = "cpu-cfg", "video-mem";
+
+		/*
+		 * Four exact streams instead of the stock 0x2300 with mask 0x60:
+		 * on the Surface Duo the masked entry hung the boot, and 0x2300
+		 * alone stalled the bus.
+		 */
+		iommus = <&apps_smmu 0x2300 0x0>,
+			 <&apps_smmu 0x2320 0x0>,
+			 <&apps_smmu 0x2340 0x0>,
+			 <&apps_smmu 0x2360 0x0>;
+		memory-region = <&venus_mem>;
+
+		resets = <&gcc GCC_VIDEO_AXIC_CLK_BCR>,
+			 <&videocc VIDEO_CC_MVSC_CORE_CLK_BCR>,
+			 <&gcc GCC_VIDEO_AXI0_CLK_BCR>,
+			 <&gcc GCC_VIDEO_AXI1_CLK_BCR>;
+		reset-names = "axic", "core", "axi0", "axi1";
+
+		firmware-name = "qcom/sm8150/oneplus/guacamoleb/venus.mdt";
+
+		/* The levels are the vdd_mm limits of the stock clock driver. */
+		venus_opp_table: opp-table {
+			compatible = "operating-points-v2";
+
+			opp-240000000 {
+				opp-hz = /bits/ 64 <240000000>;
+				required-opps = <&rpmhpd_opp_low_svs>;
+			};
+
+			opp-338000000 {
+				opp-hz = /bits/ 64 <338000000>;
+				required-opps = <&rpmhpd_opp_svs>;
+			};
+
+			opp-365000000 {
+				opp-hz = /bits/ 64 <365000000>;
+				required-opps = <&rpmhpd_opp_svs_l1>;
+			};
+
+			opp-444000000 {
+				opp-hz = /bits/ 64 <444000000>;
+				required-opps = <&rpmhpd_opp_nom>;
+			};
+
+			opp-533000000 {
+				opp-hz = /bits/ 64 <533000000>;
+				required-opps = <&rpmhpd_opp_turbo>;
+			};
+		};
+	};
+};
