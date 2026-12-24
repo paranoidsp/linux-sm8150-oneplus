@@ -32,6 +32,7 @@ struct q6voice_path {
 
 	enum q6voice_path_type type;
 	int tx_port, rx_port;
+	struct q6voice_port_format tx_fmt, rx_fmt;
 	u32 tx_topo, rx_topo;
 	/* Serialize access to voice path session */
 	struct mutex lock;
@@ -102,7 +103,7 @@ static bool q6voice_tx_cal_name(char *name, size_t len)
 	return name[0];
 }
 
-static struct q6voice_session *session_setup_v3(enum q6voice_path_type type,
+static struct q6voice_session *session_setup_v3(const struct q6voice_path *p,
 						int tx_port, int rx_port,
 						u32 tx_topo, u32 rx_topo)
 {
@@ -110,19 +111,19 @@ static struct q6voice_session *session_setup_v3(enum q6voice_path_type type,
 	int ec_port = ref && READ_ONCE(ec_ref_ext) ? rx_port : -1;
 	struct q6voice_session *cvp;
 
-	cvp = q6cvp_session_create_v3(type, tx_port, rx_port, tx_topo, rx_topo,
+	cvp = q6cvp_session_create_v3(p->type, tx_port, rx_port, tx_topo, rx_topo,
 				      ec_port);
 	if (IS_ERR(cvp))
 		return cvp;
 
-	q6cvp_send_channel_info(cvp, false);
-	q6cvp_send_channel_info(cvp, true);
+	q6cvp_send_channel_info(cvp, false, &p->rx_fmt);
+	q6cvp_send_channel_info(cvp, true, &p->tx_fmt);
 
-	q6cvp_send_media_format(cvp, rx_port, false);
-	q6cvp_send_media_format(cvp, tx_port, true);
+	q6cvp_send_media_format(cvp, rx_port, false, &p->rx_fmt);
+	q6cvp_send_media_format(cvp, tx_port, true, &p->tx_fmt);
 
 	if (ref)
-		q6cvp_send_ec_ref_info(cvp, ec_port);
+		q6cvp_send_ec_ref_info(cvp, ec_port, &p->rx_fmt);
 
 	q6cvp_topology_commit(cvp);
 
@@ -159,7 +160,7 @@ static int q6voice_send_tx_cal(struct device *dev, struct q6voice_session *cvp,
 }
 
 static struct q6voice_session *session_create_v3(struct device *dev,
-						 enum q6voice_path_type type,
+						 const struct q6voice_path *p,
 						 int tx_port, int rx_port,
 						 u32 tx_topo, u32 rx_topo)
 {
@@ -167,7 +168,7 @@ static struct q6voice_session *session_create_v3(struct device *dev,
 	char name[64];
 	int ret;
 
-	cvp = session_setup_v3(type, tx_port, rx_port, tx_topo, rx_topo);
+	cvp = session_setup_v3(p, tx_port, rx_port, tx_topo, rx_topo);
 	if (IS_ERR(cvp) || tx_topo == VSS_IVOCPROC_TOPOLOGY_ID_NONE ||
 	    READ_ONCE(tx_cal_delay_ms) || !q6voice_tx_cal_name(name, sizeof(name)))
 		return cvp;
@@ -182,7 +183,7 @@ static struct q6voice_session *session_create_v3(struct device *dev,
 	dev_err(dev, "voice TX calibration failed (%d), using no TX processing\n",
 		ret);
 	q6voice_session_release(cvp);
-	return session_setup_v3(type, tx_port, rx_port,
+	return session_setup_v3(p, tx_port, rx_port,
 				VSS_IVOCPROC_TOPOLOGY_ID_NONE, rx_topo);
 }
 
@@ -222,7 +223,7 @@ static int q6voice_path_start(struct q6voice_path *p)
 		p->runtime->tx_topo = p->runtime->no_tx_processing ?
 				      VSS_IVOCPROC_TOPOLOGY_ID_NONE : p->tx_topo;
 		if (p->v->cvd_v2_3)
-			cvp = session_create_v3(dev, p->type,
+			cvp = session_create_v3(dev, p,
 						q6afe_get_port_id(p->tx_port),
 						q6afe_get_port_id(p->rx_port),
 						p->runtime->tx_topo, p->rx_topo);
@@ -508,6 +509,21 @@ void q6voice_set_port(struct q6voice *v, enum q6voice_path_type path,
 		p->rx_port = index;
 }
 EXPORT_SYMBOL_GPL(q6voice_set_port);
+
+/* Takes effect with the next voice session, as the port itself does */
+void q6voice_set_port_format(struct q6voice *v, enum q6voice_path_type path,
+			     bool capture,
+			     const struct q6voice_port_format *fmt)
+{
+	struct q6voice_path *p = &v->paths[path];
+
+	guard(mutex)(&p->lock);
+	if (capture)
+		p->tx_fmt = *fmt;
+	else
+		p->rx_fmt = *fmt;
+}
+EXPORT_SYMBOL_GPL(q6voice_set_port_format);
 
 u32 q6voice_get_topology(struct q6voice *v, enum q6voice_path_type path,
 			 bool capture)

@@ -235,14 +235,19 @@ static unsigned int rx_channels = 2;
 module_param(rx_channels, uint, 0644);
 MODULE_PARM_DESC(rx_channels, "voice RX vocproc channels: 2 = FL+FR (default), 1 = FL only");
 
-static bool q6cvp_rx_mono(void)
+static bool q6cvp_mono(bool is_tx, const struct q6voice_port_format *fmt)
 {
-	return READ_ONCE(rx_channels) == 1;
+	if (fmt->channels)
+		return fmt->channels == 1;
+
+	return is_tx || READ_ONCE(rx_channels) == 1;
 }
 
 static int __q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx,
+				     const struct q6voice_port_format *fmt,
 				     u32 param_id)
 {
+	bool mono = q6cvp_mono(is_tx, fmt);
 	struct vss_icommon_cmd_set_param_v2_cmd cmd;
 
 	cmd.hdr.pkt_size = offsetof(struct vss_icommon_cmd_set_param_v2_cmd,
@@ -259,7 +264,7 @@ static int __q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx,
 	cmd.param_data.param_size = sizeof(struct vss_param_vocproc_dev_channel_info);
 	cmd.param_data.reserved = 0;
 
-	if (is_tx || q6cvp_rx_mono())
+	if (mono)
 		cmd.param_data.channel_info.num_channels = 1;
 	else
 		cmd.param_data.channel_info.num_channels = 2;
@@ -267,7 +272,7 @@ static int __q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx,
 	cmd.param_data.channel_info.bits_per_sample = 16;
 	cmd.param_data.channel_info.channel_mapping[0] = PCM_CHANNEL_FL;
 
-	if (is_tx || q6cvp_rx_mono())
+	if (mono)
 		cmd.param_data.channel_info.channel_mapping[1] = 0;
 	else
 		cmd.param_data.channel_info.channel_mapping[1] = PCM_CHANNEL_FR;
@@ -282,17 +287,20 @@ static int __q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx,
 	return q6voice_common_send(cvp, &cmd.hdr);
 }
 
-int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx)
+int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx,
+			    const struct q6voice_port_format *fmt)
 {
-	return __q6cvp_send_channel_info(cvp, is_tx,
+	return __q6cvp_send_channel_info(cvp, is_tx, fmt,
 					 is_tx ? VSS_PARAM_VOCPROC_TX_CHANNEL_INFO
 					       : VSS_PARAM_VOCPROC_RX_CHANNEL_INFO);
 }
 EXPORT_SYMBOL_GPL(q6cvp_send_channel_info);
 
 static int __q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx,
+				     const struct q6voice_port_format *fmt,
 				     u32 param_id)
 {
+	bool mono = q6cvp_mono(is_tx, fmt);
 	struct vss_icommon_cmd_set_param_v2_cmd cmd;
 
 	cmd.hdr.pkt_size = offsetof(struct vss_icommon_cmd_set_param_v2_cmd,
@@ -311,16 +319,16 @@ static int __q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, b
 
 	cmd.param_data.media_format_info.port_id = port_id;
 
-	if (is_tx || q6cvp_rx_mono())
+	if (mono)
 		cmd.param_data.media_format_info.num_channels = 1;
 	else
 		cmd.param_data.media_format_info.num_channels = 2;
 
 	cmd.param_data.media_format_info.bits_per_sample = 16;
-	cmd.param_data.media_format_info.sample_rate = 48000;
+	cmd.param_data.media_format_info.sample_rate = fmt->rate ?: 48000;
 	cmd.param_data.media_format_info.channel_mapping[0] = PCM_CHANNEL_FL;
 
-	if (is_tx || q6cvp_rx_mono())
+	if (mono)
 		cmd.param_data.media_format_info.channel_mapping[1] = 0;
 	else
 		cmd.param_data.media_format_info.channel_mapping[1] = PCM_CHANNEL_FR;
@@ -335,9 +343,10 @@ static int __q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, b
 	return q6voice_common_send(cvp, &cmd.hdr);
 }
 
-int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx)
+int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx,
+			    const struct q6voice_port_format *fmt)
 {
-	return __q6cvp_send_media_format(cvp, port_id, is_tx,
+	return __q6cvp_send_media_format(cvp, port_id, is_tx, fmt,
 					 is_tx ? VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO
 					       : VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO);
 }
@@ -348,16 +357,17 @@ EXPORT_SYMBOL_GPL(q6cvp_send_media_format);
  * sends the channel layout for every call and the port format only when the
  * reference is taken from an AFE port (EC_EXT_MIXING).
  */
-int q6cvp_send_ec_ref_info(struct q6voice_session *cvp, int ec_ref_port)
+int q6cvp_send_ec_ref_info(struct q6voice_session *cvp, int ec_ref_port,
+			   const struct q6voice_port_format *rx_fmt)
 {
 	int ret;
 
-	ret = __q6cvp_send_channel_info(cvp, false,
+	ret = __q6cvp_send_channel_info(cvp, false, rx_fmt,
 					VSS_PARAM_VOCPROC_EC_REF_CHANNEL_INFO);
 	if (ret || ec_ref_port < 0)
 		return ret;
 
-	return __q6cvp_send_media_format(cvp, ec_ref_port, false,
+	return __q6cvp_send_media_format(cvp, ec_ref_port, false, rx_fmt,
 					 VSS_PARAM_EC_REF_PORT_ENDPOINT_MEDIA_INFO);
 }
 EXPORT_SYMBOL_GPL(q6cvp_send_ec_ref_info);
