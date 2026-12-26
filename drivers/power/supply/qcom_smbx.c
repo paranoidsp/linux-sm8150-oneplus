@@ -91,6 +91,10 @@ enum smb_generation {
 #define OCP_CHARGER_BIT					BIT(1)
 #define SDP_CHARGER_BIT					BIT(0)
 
+/* The line levels behind the USBIN interrupts, usb-plugin among them */
+#define USBIN_INT_RT_STS				0x310
+#define USBIN_PLUGIN_RT_STS_BIT				BIT(4)
+
 #define USBIN_CMD_IL					0x340
 #define USBIN_SUSPEND_BIT				BIT(0)
 
@@ -339,6 +343,24 @@ static int smb_get_prop_usb_online(struct smb_chip *chip, int *val)
 }
 
 /*
+ * Is a cable in? Unlike online this stays true while the input is suspended (a charge limit in userspace does that
+ * through the status property). When it cannot be read, assume a cable.
+ */
+static bool smb_cable_present(struct smb_chip *chip)
+{
+	unsigned int stat;
+	int rc;
+
+	/* irq_get_irqchip_state() reads the same register, but hides a failed read as "no cable" */
+	rc = regmap_read(chip->regmap, chip->base + USBIN_INT_RT_STS, &stat);
+	if (rc < 0) {
+		dev_warn_ratelimited(chip->dev, "Couldn't read the cable state: %d\n", rc);
+		return true;
+	}
+	return stat & USBIN_PLUGIN_RT_STS_BIT;
+}
+
+/*
  * Qualcomm "automatic power source detection" aka APSD
  * tells us what type of charger we're connected to.
  */
@@ -550,7 +572,7 @@ static int smb_set_charging(struct smb_chip *chip, int ua)
 static void smb_limit_work(struct work_struct *work)
 {
 	struct smb_chip *chip = container_of(work, struct smb_chip, limit_work.work);
-	int temp, ua, online = 0, was_ua = chip->limit_ua, rc;
+	int temp, ua, was_ua = chip->limit_ua, rc;
 	enum smb_limit was = chip->limit;
 	s64 now = ktime_to_ms(ktime_get_boottime());
 
@@ -600,8 +622,8 @@ static void smb_limit_work(struct work_struct *work)
 		power_supply_changed(chip->chg_psy);
 	}
 
-	smb_get_prop_usb_online(chip, &online);
-	if (online)
+	/* not online: the input can come back at any time without an interrupt that would start this again */
+	if (smb_cable_present(chip))
 		queue_delayed_work(system_freezable_wq, &chip->limit_work, msecs_to_jiffies(LIMIT_PERIOD_MS));
 }
 
@@ -614,12 +636,13 @@ static void smb_status_change_work(struct work_struct *work)
 
 	chip = container_of(work, struct smb_chip, status_change_work.work);
 
+	/* before the online check: the cable can be in while the input is suspended */
+	if (chip->has_gauge && smb_cable_present(chip))
+		mod_delayed_work(system_freezable_wq, &chip->limit_work, 0);
+
 	smb_get_prop_usb_online(chip, &usb_online);
 	if (!usb_online)
 		return;
-
-	if (chip->has_gauge)
-		mod_delayed_work(system_freezable_wq, &chip->limit_work, 0);
 
 	for (count = 0; count < 3; count++) {
 		dev_dbg(chip->dev, "get charger type retry %d\n", count);
