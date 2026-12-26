@@ -26,8 +26,9 @@
  * Low is far, high is near; the chips take 0..1023. Measured on a OnePlus 7
  * with the LC898217XC: 2 m is sharpest at 280, a hand's width still gets
  * sharper at 780. The maker's table ends at 400, too early for anything near.
+ * It starts at 0, and a OnePlus 7T Pro was once sharpest at 130.
  */
-#define VCM_FOCUS_MIN		150
+#define VCM_FOCUS_MIN		0
 #define VCM_FOCUS_MAX		1000
 #define VCM_FOCUS_DEFAULT	260
 #define VCM_PARK_STEP		16
