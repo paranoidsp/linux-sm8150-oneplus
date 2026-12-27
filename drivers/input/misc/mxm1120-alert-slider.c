@@ -19,13 +19,16 @@
 #include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/interrupt.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/minmax.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of_irq.h>
+#include <linux/pm.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 #ifndef ABS_SND_PROFILE
 #define ABS_SND_PROFILE		0x22
@@ -62,8 +65,10 @@
 #define MXM1120_HALL_MIN	(-512)
 #define MXM1120_HALL_MAX	511
 #define MXM1120_HALL_WINDOW	22
-#define MXM1120_HALL_FAR_LIMIT	500
 #define MXM1120_MAX_IRQ_ERRORS	5
+#define MXM1120_MAX_NO_CHANGE_IRQS	20
+#define MXM1120_STORM_WINDOW_MS	1000
+#define MXM1120_FALLBACK_POLL_MS	1000
 
 #define MXM1120_DELTA_THRESH	30
 #define MXM1120_POLL_MS		250
@@ -76,17 +81,28 @@ struct mxm1120_slider {
 	struct i2c_client *down;
 	struct input_dev *input;
 	struct mutex lock; /* serialize sensor reads, state, and window updates */
+	struct delayed_work poll_work;
+	unsigned long storm_window_start;
 	int last_pos;
 	int irq_up;
 	int irq_down;
 	int irq_errors;
+	unsigned int irq_no_change;
 	bool irq_mode;
 	bool irq_disabled;
+	bool irqs_suspended;
 };
 
 static void mxm1120_regulator_disable(void *data)
 {
 	regulator_disable(data);
+}
+
+static void mxm1120_cancel_poll_work(void *data)
+{
+	struct mxm1120_slider *slider = data;
+
+	cancel_delayed_work_sync(&slider->poll_work);
 }
 
 static u8 mxm1120_threshold_msb(int value)
@@ -186,10 +202,15 @@ static int mxm1120_read_hall(struct i2c_client *client, s16 *out)
 	return 0;
 }
 
-static int mxm1120_update_state_locked(struct mxm1120_slider *slider)
+static int mxm1120_update_state_locked(struct mxm1120_slider *slider,
+				       bool *pos_changed)
 {
 	s16 up = 0, dn = 0, delta;
+	bool changed;
 	int pos, ret, err = 0;
+
+	if (pos_changed)
+		*pos_changed = false;
 
 	ret = mxm1120_read_hall(slider->up, &up);
 	if (ret < 0) {
@@ -211,22 +232,25 @@ static int mxm1120_update_state_locked(struct mxm1120_slider *slider)
 	else
 		pos = SND_PROFILE_VIBRATE;
 
-	if (pos != slider->last_pos) {
+	changed = (pos != slider->last_pos);
+	if (changed) {
 		dev_info(slider->dev, "position=%d (up=%d down=%d delta=%d)\n",
 			 pos, up, dn, delta);
 		slider->last_pos = pos;
 		input_report_abs(slider->input, ABS_SND_PROFILE, pos);
 		input_sync(slider->input);
 	}
+	if (pos_changed)
+		*pos_changed = changed;
 
-	if (slider->irq_mode) {
-		int up_low = pos == SND_PROFILE_RING ? -MXM1120_HALL_FAR_LIMIT
+	if (slider->irq_mode && !slider->irq_disabled) {
+		int up_low = pos == SND_PROFILE_RING ? MXM1120_HALL_MIN
 						     : up - MXM1120_HALL_WINDOW;
-		int up_high = pos == SND_PROFILE_RING ? MXM1120_HALL_FAR_LIMIT
+		int up_high = pos == SND_PROFILE_RING ? MXM1120_HALL_MAX
 						      : up + MXM1120_HALL_WINDOW;
-		int dn_low = pos == SND_PROFILE_SILENT ? -MXM1120_HALL_FAR_LIMIT
+		int dn_low = pos == SND_PROFILE_SILENT ? MXM1120_HALL_MIN
 						       : dn - MXM1120_HALL_WINDOW;
-		int dn_high = pos == SND_PROFILE_SILENT ? MXM1120_HALL_FAR_LIMIT
+		int dn_high = pos == SND_PROFILE_SILENT ? MXM1120_HALL_MAX
 							: dn + MXM1120_HALL_WINDOW;
 
 		ret = mxm1120_set_window(slider->up, up_low, up_high);
@@ -247,32 +271,84 @@ static int mxm1120_update_state(struct mxm1120_slider *slider)
 	int ret;
 
 	mutex_lock(&slider->lock);
-	ret = mxm1120_update_state_locked(slider);
+	ret = mxm1120_update_state_locked(slider, NULL);
 	mutex_unlock(&slider->lock);
 
 	return ret;
 }
 
+static void mxm1120_fallback_poll_work(struct work_struct *work)
+{
+	struct mxm1120_slider *slider =
+		container_of(work, struct mxm1120_slider, poll_work.work);
+	bool reschedule;
+
+	mutex_lock(&slider->lock);
+	reschedule = slider->irq_disabled;
+	if (reschedule)
+		mxm1120_update_state_locked(slider, NULL);
+	mutex_unlock(&slider->lock);
+
+	if (reschedule)
+		schedule_delayed_work(&slider->poll_work,
+				      msecs_to_jiffies(MXM1120_FALLBACK_POLL_MS));
+}
+
+static void mxm1120_enter_fallback_locked(struct mxm1120_slider *slider)
+{
+	disable_irq_nosync(slider->irq_up);
+	disable_irq_nosync(slider->irq_down);
+	slider->irq_disabled = true;
+	schedule_delayed_work(&slider->poll_work,
+			      msecs_to_jiffies(MXM1120_FALLBACK_POLL_MS));
+}
+
 static irqreturn_t mxm1120_irq_thread(int irq, void *dev_id)
 {
 	struct mxm1120_slider *slider = dev_id;
+	bool pos_changed = false;
 	int ret;
 
 	mutex_lock(&slider->lock);
-	ret = mxm1120_update_state_locked(slider);
+	if (slider->irq_disabled || slider->irqs_suspended) {
+		mutex_unlock(&slider->lock);
+		return IRQ_HANDLED;
+	}
+
+	ret = mxm1120_update_state_locked(slider, &pos_changed);
 	if (ret) {
+		slider->irq_no_change = 0;
 		slider->irq_errors++;
-		if (!slider->irq_disabled &&
-		    slider->irq_errors >= MXM1120_MAX_IRQ_ERRORS) {
-			disable_irq_nosync(slider->irq_up);
-			disable_irq_nosync(slider->irq_down);
-			slider->irq_disabled = true;
+		if (slider->irq_errors >= MXM1120_MAX_IRQ_ERRORS) {
 			dev_err(slider->dev,
-				"disabling alert slider IRQs after %d consecutive errors\n",
-				slider->irq_errors);
+				"switching alert slider to %dms polling after %d consecutive errors\n",
+				MXM1120_FALLBACK_POLL_MS, slider->irq_errors);
+			mxm1120_enter_fallback_locked(slider);
 		}
 	} else {
 		slider->irq_errors = 0;
+		if (pos_changed) {
+			slider->irq_no_change = 0;
+			slider->storm_window_start = jiffies;
+		} else {
+			if (!slider->irq_no_change ||
+			    time_after(jiffies,
+				       slider->storm_window_start +
+				       msecs_to_jiffies(MXM1120_STORM_WINDOW_MS))) {
+				slider->storm_window_start = jiffies;
+				slider->irq_no_change = 1;
+			} else {
+				slider->irq_no_change++;
+			}
+
+			if (slider->irq_no_change >= MXM1120_MAX_NO_CHANGE_IRQS) {
+				dev_err(slider->dev,
+					"switching alert slider to %dms polling after %u interrupts without position change\n",
+					MXM1120_FALLBACK_POLL_MS,
+					slider->irq_no_change);
+				mxm1120_enter_fallback_locked(slider);
+			}
+		}
 	}
 	mutex_unlock(&slider->lock);
 
@@ -322,6 +398,11 @@ static int mxm1120_probe(struct i2c_client *client)
 	slider->last_pos = -1;
 
 	ret = devm_mutex_init(dev, &slider->lock);
+	if (ret)
+		return ret;
+
+	INIT_DELAYED_WORK(&slider->poll_work, mxm1120_fallback_poll_work);
+	ret = devm_add_action_or_reset(dev, mxm1120_cancel_poll_work, slider);
 	if (ret)
 		return ret;
 
@@ -424,6 +505,70 @@ static int mxm1120_probe(struct i2c_client *client)
 	return 0;
 }
 
+static int mxm1120_suspend(struct device *dev)
+{
+	struct mxm1120_slider *slider = dev_get_drvdata(dev);
+	bool disable_irqs;
+
+	cancel_delayed_work_sync(&slider->poll_work);
+
+	mutex_lock(&slider->lock);
+	disable_irqs = slider->irq_mode && !slider->irq_disabled;
+	if (disable_irqs)
+		slider->irqs_suspended = true;
+	mutex_unlock(&slider->lock);
+
+	if (disable_irqs) {
+		disable_irq(slider->irq_up);
+		disable_irq(slider->irq_down);
+	}
+
+	return 0;
+}
+
+static int mxm1120_resume(struct device *dev)
+{
+	struct mxm1120_slider *slider = dev_get_drvdata(dev);
+	bool reenable_irqs = false;
+	bool reschedule_poll = false;
+	int ret;
+
+	mutex_lock(&slider->lock);
+	if (slider->irq_mode) {
+		ret = mxm1120_update_state_locked(slider, NULL);
+		if (ret) {
+			if (!slider->irq_disabled) {
+				slider->irq_disabled = true;
+				dev_err(slider->dev,
+					"resume read/arm failed (%d); switching to %dms polling\n",
+					ret, MXM1120_FALLBACK_POLL_MS);
+			}
+			slider->irqs_suspended = false;
+			reschedule_poll = true;
+		} else if (slider->irqs_suspended) {
+			slider->irq_errors = 0;
+			slider->irq_no_change = 0;
+			slider->irqs_suspended = false;
+			reenable_irqs = true;
+		} else if (slider->irq_disabled) {
+			reschedule_poll = true;
+		}
+	}
+	mutex_unlock(&slider->lock);
+
+	if (reenable_irqs) {
+		enable_irq(slider->irq_up);
+		enable_irq(slider->irq_down);
+	} else if (reschedule_poll) {
+		schedule_delayed_work(&slider->poll_work,
+				      msecs_to_jiffies(MXM1120_FALLBACK_POLL_MS));
+	}
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mxm1120_pm_ops, mxm1120_suspend, mxm1120_resume);
+
 static const struct of_device_id mxm1120_of_match[] = {
 	{ .compatible = "magnachip,mxm1120-alert-slider" },
 	{ }
@@ -440,6 +585,7 @@ static struct i2c_driver mxm1120_driver = {
 	.driver = {
 		.name = "mxm1120-alert-slider",
 		.of_match_table = mxm1120_of_match,
+		.pm = pm_sleep_ptr(&mxm1120_pm_ops),
 	},
 	.probe = mxm1120_probe,
 	.id_table = mxm1120_id_table,
