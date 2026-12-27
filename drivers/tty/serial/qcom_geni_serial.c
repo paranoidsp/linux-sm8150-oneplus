@@ -1956,13 +1956,13 @@ static int qcom_geni_serial_suspend(struct device *dev)
 	struct qcom_geni_private_data *private_data = uport->private_data;
 
 	/*
-	 * This is done so we can hit the lowest possible state in suspend
-	 * even with no_console_suspend
+	 * Drop interconnect votes from the sleep set so neither a
+	 * no_console_suspend console nor a wakeup-capable non-console UART
+	 * (where uart_suspend_port() returns early before UART_PM_STATE_OFF,
+	 * such as Bluetooth serdev) keeps the NoCs and DDR awake in s2idle.
 	 */
-	if (uart_console(uport)) {
-		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ACTIVE_ONLY);
-		geni_icc_set_bw(&port->se);
-	}
+	geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ACTIVE_ONLY);
+	geni_icc_set_bw(&port->se);
 	return uart_suspend_port(private_data->drv, uport);
 }
 
@@ -1974,10 +1974,8 @@ static int qcom_geni_serial_resume(struct device *dev)
 	struct qcom_geni_private_data *private_data = uport->private_data;
 
 	ret = uart_resume_port(private_data->drv, uport);
-	if (uart_console(uport)) {
-		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ALWAYS);
-		geni_icc_set_bw(&port->se);
-	}
+	geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ALWAYS);
+	geni_icc_set_bw(&port->se);
 	return ret;
 }
 
