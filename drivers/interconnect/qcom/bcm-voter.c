@@ -19,6 +19,10 @@
 static LIST_HEAD(bcm_voters);
 static DEFINE_MUTEX(bcm_voter_lock);
 
+static bool sleep_floor_enable = true;
+module_param_named(sleep_floor, sleep_floor_enable, bool, 0644);
+MODULE_PARM_DESC(sleep_floor, "Keep minimal BCM sleep_floor votes (default Y; 0 to test DDR collapse)");
+
 /**
  * struct bcm_voter - Bus Clock Manager voter
  * @dev: reference to the device that communicates with the BCM
@@ -112,7 +116,8 @@ static void bcm_aggregate(struct qcom_icc_bcm *bcm)
 		bcm->vote_y[QCOM_ICC_BUCKET_WAKE] = 1;
 	}
 
-	if (bcm->sleep_floor && bcm->vote_x[QCOM_ICC_BUCKET_SLEEP] == 0 &&
+	if (bcm->sleep_floor && sleep_floor_enable &&
+	    bcm->vote_x[QCOM_ICC_BUCKET_SLEEP] == 0 &&
 	    bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] == 0)
 		bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] = 1;
 }
