@@ -88,7 +88,7 @@ static struct rpmhpd cx_ao = {
 
 static struct rpmhpd cx_ao_w_mx_parent;
 static struct rpmhpd cx_w_mx_parent = {
-	.pd = { .name = "cx", },
+	.pd = { .name = "cx", .flags = GENPD_FLAG_ACTIVE_WAKEUP, },
 	.peer = &cx_ao_w_mx_parent,
 	.parent = &mx.pd,
 	.res_name = "cx.lvl",
