@@ -19,6 +19,7 @@
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
 #include <dt-bindings/usb/pd.h>
 #include "sm8150-oneplus-common.dtsi"
@@ -172,13 +173,31 @@
 			no-map;
 		};
 
+		/* rest of the bootloader's splash region, 0x9c000000-0x9e400000; fb_mem covers the start */
+		splash_rest_mem: memory@9c9e4000 {
+			reg = <0x0 0x9c9e4000 0x0 0x1a1c000>;
+			no-map;
+		};
+
+		/* bootloader log */
+		bootloader_log_mem: memory@9fff7000 {
+			reg = <0x0 0x9fff7000 0x0 0x9000>;
+			no-map;
+		};
+
+		/* OnePlus parameters (1 MiB) and MTP area (11 MiB) */
+		param_mem: memory@ac200000 {
+			reg = <0x0 0xac200000 0x0 0xc00000>;
+			no-map;
+		};
+
 		/* FastRPC remote heap for the SLPI sensors PD (as sdm845.dtsi; pmaports 0010/0011 do the same in sm8150.dtsi). */
 		fastrpc {
 			compatible = "shared-dma-pool";
 			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
 			alignment = <0x0 0x400000>;
 			size = <0x0 0x1000000>;
-			reusable;
+			no-map;
 		};
 
 		ramoops: ramoops@a9800000 {
@@ -255,7 +274,16 @@
 &i2c8 {
 	status = "okay";
 	clock-frequency = <100000>;
-	/* No bq27541 on the 7T (not in the stock OOS11 DTS); its node read garbage. The PMIC FG below is the gauge. */
+
+	/*
+	 * The gauge Android uses. The vendor device tree calls it bq27541, but its registers are laid out like those of a
+	 * bq27411. No monitored-battery: it is programmed for its cell, and the driver must not write to it.
+	 */
+	gauge: fuel-gauge@55 {
+		compatible = "ti,bq27411";
+		reg = <0x55>;
+		power-supplies = <&pm8150b_charger>;
+	};
 };
 
 &i2c17 {
@@ -292,14 +320,10 @@
 &pm8150b_charger {
 	status = "okay";
 	monitored-battery = <&battery>;
+	qcom,battery-gauge = <&gauge>;
 };
 
-/* Verified tethered 2026-12-11 (boot-fg 81af7381): qcom-battery 99%, 4.34 V, 24.0 C, design 3800 mAh. */
-&pm8150b_fg {
-	status = "okay";
-	monitored-battery = <&battery>;
-	power-supplies = <&pm8150b_charger>;
-};
+/* pm8150b_fg stays off: a second battery for userspace, and its thermistor input reads 24 C whatever happens. */
 
 &tlmm {
 	/* HD1901 uses GPIO 80, whereas GM1901 uses GPIO 54. */
@@ -538,6 +562,14 @@
 		vddch0-supply = <&vreg_l11c_3p3>;
 		max-speed = <3200000>;
 		firmware-name = "crnv21.bin", "crbtfw21.tlv";
+		/*
+		 * The WCN3998 has no fused BD_ADDR. Filled in per phone when the boot image is
+		 * installed, as a bootloader would, so hci_qca comes up configured on its first
+		 * (cold) firmware load. Setting the address later from userspace forces a second,
+		 * warm load over the shared WLAN rails, and that load is what wedges the controller
+		 * ("QCA TLV response size mismatch") in ~6% of boots. All zeros = not provisioned.
+		 */
+		local-bd-address = [00 00 00 00 00 00];
 	};
 };
 
@@ -616,6 +648,8 @@
 &sound {
 	compatible = "qcom,sm8150-sndcard";
 	model = "OnePlus 7T";
+	/* no 3.5 mm jack: MBHC would report phantom plugs on USB-C plug/unplug */
+	qcom,no-headset-jack;
 	pinctrl-names = "default";
 	pinctrl-0 = <&quat_mi2s_active>;
 
@@ -704,6 +738,32 @@
 &ufs_mem_hc {
 	/* HS-G4 lane errors stall storage I/O on the 7T. */
 	limit-hs-gear = <3>;
+};
+
+/*
+ * Rear flash and flashlight, on two channels of the PM8150L. Currents as in the
+ * stock device tree of this phone (18865): torch 300 mA, flash 1000 mA for 1280 ms.
+ */
+&pm8150l_flash {
+	status = "okay";
+
+	led-0 {
+		function = LED_FUNCTION_TORCH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <1>;
+		led-max-microamp = <300000>;
+		flash-max-microamp = <1000000>;
+		flash-max-timeout-us = <1280000>;
+	};
+
+	led-1 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <2>;
+		led-max-microamp = <300000>;
+		flash-max-microamp = <1000000>;
+		flash-max-timeout-us = <1280000>;
+	};
 };
 
 #include "sm8150-oneplus-hotdogb-camera.dtsi"

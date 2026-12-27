@@ -880,6 +880,16 @@ config VIDEO_AD5820
 	  This is a driver for the AD5820 camera lens voice coil.
 	  It is used for example in Nokia N900 (RX-51).
 
+config VIDEO_ONEPLUS_IMX586_VCM
+	tristate "OnePlus 7 family main camera focus motor"
+	depends on I2C && VIDEO_DEV && PM
+	select MEDIA_CONTROLLER
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_ASYNC
+	help
+	  Focus motor (LC898217XC or AK7374, found by itself) of the Sony
+	  IMX586 camera module in the OnePlus 7, 7T and their Pro versions.
+
 config VIDEO_AK7375
 	tristate "AK7375 lens voice coil support"
 	help

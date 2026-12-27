@@ -1849,6 +1849,15 @@ unlock_mutex:
 	return ret;
 }
 
+static void rproc_crash_uevent(struct rproc *rproc)
+{
+	char *envp[] = { "REMOTEPROC_EVENT=crash", NULL, NULL };
+
+	envp[1] = kasprintf(GFP_KERNEL, "REMOTEPROC_NAME=%s", rproc->name);
+	kobject_uevent_env(&rproc->dev.kobj, KOBJ_CHANGE, envp);
+	kfree(envp[1]);
+}
+
 /**
  * rproc_crash_handler_work() - handle a crash
  * @work: work treating the crash
@@ -1882,6 +1891,8 @@ static void rproc_crash_handler_work(struct work_struct *work)
 		rproc->name);
 
 	mutex_unlock(&rproc->lock);
+
+	rproc_crash_uevent(rproc);
 
 	if (!rproc->recovery_disabled)
 		rproc_trigger_recovery(rproc);

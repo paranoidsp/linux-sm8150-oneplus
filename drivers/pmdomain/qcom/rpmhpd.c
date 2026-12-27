@@ -88,7 +88,7 @@ static struct rpmhpd cx_ao = {
 
 static struct rpmhpd cx_ao_w_mx_parent;
 static struct rpmhpd cx_w_mx_parent = {
-	.pd = { .name = "cx", },
+	.pd = { .name = "cx", .flags = GENPD_FLAG_ACTIVE_WAKEUP, },
 	.peer = &cx_ao_w_mx_parent,
 	.parent = &mx.pd,
 	.res_name = "cx.lvl",
@@ -113,12 +113,12 @@ static struct rpmhpd gfx = {
 };
 
 static struct rpmhpd lcx = {
-	.pd = { .name = "lcx", },
+	.pd = { .name = "lcx", .flags = GENPD_FLAG_ACTIVE_WAKEUP, },
 	.res_name = "lcx.lvl",
 };
 
 static struct rpmhpd lmx = {
-	.pd = { .name = "lmx", },
+	.pd = { .name = "lmx", .flags = GENPD_FLAG_ACTIVE_WAKEUP, },
 	.res_name = "lmx.lvl",
 };
 
@@ -153,7 +153,7 @@ static struct rpmhpd mmcx_ao_w_cx_parent = {
 };
 
 static struct rpmhpd mss = {
-	.pd = { .name = "mss", },
+	.pd = { .name = "mss", .flags = GENPD_FLAG_ACTIVE_WAKEUP, },
 	.res_name = "mss.lvl",
 };
 

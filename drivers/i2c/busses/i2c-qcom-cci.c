@@ -653,6 +653,9 @@ static void cci_remove(struct platform_device *pdev)
 
 	disable_irq(cci->irq);
 	pm_runtime_disable(&pdev->dev);
+	/* Still active within the autosuspend delay: nobody else drops the clocks */
+	if (!pm_runtime_status_suspended(&pdev->dev))
+		cci_disable_clocks(cci);
 	pm_runtime_set_suspended(&pdev->dev);
 }
 

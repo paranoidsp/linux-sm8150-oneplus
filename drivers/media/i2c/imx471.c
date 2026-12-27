@@ -131,6 +131,7 @@ struct imx471_mode {
  * @mutex: Mutex for serializing sensor controls
  */
 #define IMX471_MIN_OFF_MS	2000
+#define IMX471_XFER_TRIES	3
 
 struct imx471 {
 	struct device *dev;
@@ -238,7 +239,7 @@ static const struct imx471_reg imx471_init_regs[] = {
 	{ 0xabb9, 0x01 },
 };
 
-static const struct imx471_reg mode_1748x1748_regs[] = {
+static const struct imx471_reg mode_1740x1748_regs[] = {
 	{ 0x0112, 0x0a },
 	{ 0x0113, 0x0a },
 	{ 0x0114, 0x03 },
@@ -264,15 +265,15 @@ static const struct imx471_reg mode_1748x1748_regs[] = {
 	{ 0x3f4c, 0x81 },
 	{ 0x3f4d, 0x81 },
 	{ 0x0408, 0x01 },
-	{ 0x0409, 0x22 },
+	{ 0x0409, 0x26 },
 	{ 0x040a, 0x00 },
 	{ 0x040b, 0x00 },
 	{ 0x040c, 0x06 },
-	{ 0x040d, 0xd4 },
+	{ 0x040d, 0xcc },
 	{ 0x040e, 0x06 },
 	{ 0x040f, 0xd4 },
 	{ 0x034c, 0x06 },
-	{ 0x034d, 0xd4 },
+	{ 0x034d, 0xcc },
 	{ 0x034e, 0x06 },
 	{ 0x034f, 0xd4 },
 	{ 0x0301, 0x06 },
@@ -300,9 +301,14 @@ static const struct imx471_reg mode_1748x1748_regs[] = {
 
 /* Supported sensor mode configurations */
 static const struct imx471_mode supported_mode = {
-	.width = 1748,
+	/*
+	 * 8 columns fewer than the sensor's 1748: a packed RAW10 line is then
+	 * 2176 bytes after the receiver's padding to 16, a multiple of 64.
+	 * The Adreno GPU cannot import a buffer with any other line length.
+	 */
+	.width = 1740,
 	.height = 1748,
-	.hblank = 812,
+	.hblank = 820,
 	.vblank = 270,
 	.vblank_min = 270,
 	.vblank_max = 63787,
@@ -310,8 +316,8 @@ static const struct imx471_mode supported_mode = {
 	.link_freq_idx = 0,
 	.code = MEDIA_BUS_FMT_SRGGB10_1X10,
 	.reg_list = {
-		.num_of_regs = ARRAY_SIZE(mode_1748x1748_regs),
-		.regs = mode_1748x1748_regs,
+		.num_of_regs = ARRAY_SIZE(mode_1740x1748_regs),
+		.regs = mode_1740x1748_regs,
 	},
 };
 
@@ -324,6 +330,30 @@ static const struct imx471_mode supported_mode = {
 static inline struct imx471 *to_imx471(struct v4l2_subdev *subdev)
 {
 	return container_of(subdev, struct imx471, sd);
+}
+
+/*
+ * The first CCI transfer after power-up can time out (seen on the OnePlus 7 and
+ * 7T, most often after a short power-off, sometimes at boot). The controller is
+ * reset by then and the next attempt works.
+ */
+static int imx471_transfer(struct imx471 *imx471, struct i2c_msg *msgs, int num)
+{
+	struct i2c_client *client = v4l2_get_subdevdata(&imx471->sd);
+	unsigned int try;
+	int ret;
+
+	for (try = 0; try < IMX471_XFER_TRIES; try++) {
+		if (try)
+			usleep_range(5000, 6000);
+		ret = i2c_transfer(client->adapter, msgs, num);
+		if (ret == num)
+			return 0;
+		dev_dbg(imx471->dev, "transfer failed (%d), attempt %u\n", ret,
+			try + 1);
+	}
+
+	return -EIO;
 }
 
 /**
@@ -360,9 +390,9 @@ static int imx471_read_reg(struct imx471 *imx471, u16 reg, u32 len, u32 *val)
 	msgs[1].len = len;
 	msgs[1].buf = &data_buf[4 - len];
 
-	ret = i2c_transfer(client->adapter, msgs, ARRAY_SIZE(msgs));
-	if (ret != ARRAY_SIZE(msgs))
-		return -EIO;
+	ret = imx471_transfer(imx471, msgs, ARRAY_SIZE(msgs));
+	if (ret)
+		return ret;
 
 	*val = get_unaligned_be32(data_buf);
 
@@ -382,16 +412,19 @@ static int imx471_write_reg(struct imx471 *imx471, u16 reg, u32 len, u32 val)
 {
 	struct i2c_client *client = v4l2_get_subdevdata(&imx471->sd);
 	u8 buf[6] = {0};
+	struct i2c_msg msg = {
+		.addr = client->addr,
+		.len = len + 2,
+		.buf = buf,
+	};
 
 	if (WARN_ON(len > 4))
 		return -EINVAL;
 
 	put_unaligned_be16(reg, buf);
 	put_unaligned_be32(val << (8 * (4 - len)), buf + 2);
-	if (i2c_master_send(client, buf, len + 2) != len + 2)
-		return -EIO;
 
-	return 0;
+	return imx471_transfer(imx471, &msg, 1);
 }
 
 /**
@@ -405,18 +438,11 @@ static int imx471_write_reg(struct imx471 *imx471, u16 reg, u32 len, u32 val)
 static int imx471_write_regs(struct imx471 *imx471,
 			     const struct imx471_reg *regs, u32 len)
 {
-	unsigned int i, try;
+	unsigned int i;
 	int ret;
 
 	for (i = 0; i < len; i++) {
-		/* the first CCI transfer after a quick reopen can time out; retry */
-		for (try = 0; try < 3; try++) {
-			ret = imx471_write_reg(imx471, regs[i].address, 1, regs[i].val);
-			if (!ret)
-				break;
-			dev_dbg(imx471->dev, "write 0x%04x failed (%d), retry\n", regs[i].address, ret);
-			usleep_range(5000, 6000);
-		}
+		ret = imx471_write_reg(imx471, regs[i].address, 1, regs[i].val);
 		if (ret)
 			return ret;
 	}
@@ -1218,6 +1244,15 @@ static int imx471_probe(struct i2c_client *client)
 
 	/* Check module identity */
 	ret = imx471_detect(imx471);
+	if (ret == -EIO) {
+		/* no answer at all: once more after a full power cycle */
+		dev_warn(imx471->dev, "no answer, power cycling the sensor\n");
+		imx471_power_off(imx471->dev);
+		ret = imx471_power_on(imx471->dev);
+		if (ret)
+			goto error_mutex_destroy;
+		ret = imx471_detect(imx471);
+	}
 	if (ret) {
 		dev_err(imx471->dev, "failed to find sensor: %d\n", ret);
 		goto error_power_off;

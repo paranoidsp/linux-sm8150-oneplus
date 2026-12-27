@@ -26,6 +26,7 @@
 struct sm8150_snd_data {
 	struct snd_soc_jack jack;
 	bool jack_setup;
+	bool no_headset_jack;
 	bool slim_port_setup;
 	bool stream_prepared[AFE_PORT_MAX];
 	struct snd_soc_card *card;
@@ -238,7 +239,7 @@ static int sm8150_dai_init(struct snd_soc_pcm_runtime *rtd)
 	int rval, i;
 
 
-	if (!pdata->jack_setup) {
+	if (!pdata->jack_setup && !pdata->no_headset_jack) {
 		rval = snd_soc_card_jack_new(card, "Headset Jack",
 				SND_JACK_HEADSET |
 				SND_JACK_HEADPHONE |
@@ -279,6 +280,13 @@ static int sm8150_dai_init(struct snd_soc_pcm_runtime *rtd)
 					       WCD934X_DEFAULT_MCLK_RATE,
 					       SNDRV_PCM_STREAM_PLAYBACK);
 
+			/*
+			 * Boards without a 3.5 mm jack (OnePlus 7/7T) must not start
+			 * MBHC: its plug detection fires on USB-C plug/unplug and
+			 * reports phantom headsets.
+			 */
+			if (pdata->no_headset_jack)
+				continue;
 			rval = snd_soc_component_set_jack(codec_dai->component,
 							  &pdata->jack, NULL);
 			if (rval != 0 && rval != -ENOTSUPP) {
@@ -473,6 +481,8 @@ static int sm8150_platform_probe(struct platform_device *pdev)
 		return ret;
 
 	data->card = card;
+	data->no_headset_jack = of_property_read_bool(dev->of_node,
+						      "qcom,no-headset-jack");
 	snd_soc_card_set_drvdata(card, data);
 
 	sm8150_add_be_ops(card);

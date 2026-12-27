@@ -926,6 +926,12 @@ static int qcom_fg_get_property(struct power_supply *psy,
 				val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
 				break;
 			}
+			/*
+			 * gen3/gen4 get_current() already follow the psy
+			 * convention (positive while charging).
+			 */
+			if (chip->ops->get_current == qcom_fg_gen3_get_current)
+				temp = -temp;
 			if (temp < 0)
 				val->intval = POWER_SUPPLY_STATUS_CHARGING;
 			else if (temp > 0)

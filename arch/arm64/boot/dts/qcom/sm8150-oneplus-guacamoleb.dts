@@ -161,13 +161,25 @@
 			no-map;
 		};
 
+		/* bootloader log */
+		bootloader_log_mem: memory@9fff7000 {
+			reg = <0x0 0x9fff7000 0x0 0x9000>;
+			no-map;
+		};
+
+		/* OnePlus parameters (1 MiB) and MTP area (11 MiB) */
+		param_mem: memory@ac200000 {
+			reg = <0x0 0xac200000 0x0 0xc00000>;
+			no-map;
+		};
+
 		/* FastRPC remote heap for the SLPI sensors PD (as sdm845.dtsi; pmaports 0010/0011 do the same in sm8150.dtsi). */
 		fastrpc {
 			compatible = "shared-dma-pool";
 			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
 			alignment = <0x0 0x400000>;
 			size = <0x0 0x1000000>;
-			reusable;
+			no-map;
 		};
 
 		ramoops: ramoops@a9800000 {
@@ -242,15 +254,12 @@
 	status = "okay";
 };
 
-&pm8150b_fg {
-	status = "okay";
-	monitored-battery = <&battery>;
-	power-supplies = <&pm8150b_charger>;
-};
+/* pm8150b_fg stays off: a second battery for userspace, and its thermistor input reads 24 C whatever happens. */
 
 &pm8150b_charger {
 	status = "okay";
 	monitored-battery = <&battery>;
+	qcom,battery-gauge = <&gauge>;
 };
 
 &i2c17 {
@@ -545,6 +554,14 @@
 		vddch0-supply = <&vreg_l11c_3p3>;
 		max-speed = <3200000>;
 		firmware-name = "crnv21.bin", "crbtfw21.tlv";
+		/*
+		 * The WCN3998 has no fused BD_ADDR. Filled in per phone when the boot image is
+		 * installed, as a bootloader would, so hci_qca comes up configured on its first
+		 * (cold) firmware load. Setting the address later from userspace forces a second,
+		 * warm load over the shared WLAN rails, and that load is what wedges the controller
+		 * ("QCA TLV response size mismatch") in ~6% of boots. All zeros = not provisioned.
+		 */
+		local-bd-address = [00 00 00 00 00 00];
 	};
 };
 
@@ -674,6 +691,8 @@
 &sound {
 	compatible = "qcom,sm8150-sndcard";
 	model = "OnePlus 7";
+	/* no 3.5 mm jack: MBHC would report phantom plugs on USB-C plug/unplug */
+	qcom,no-headset-jack;
 	pinctrl-names = "default";
 	pinctrl-0 = <&quat_mi2s_active>;
 
@@ -781,6 +800,21 @@
 	};
 };
 
+&i2c8 {
+	status = "okay";
+	clock-frequency = <100000>;
+
+	/*
+	 * The gauge Android uses. It has the registers of a bq27541, unlike the 7T's, which has those of a bq27411.
+	 * No monitored-battery: it is programmed for its cell, and the driver must not write to it.
+	 */
+	gauge: fuel-gauge@55 {
+		compatible = "ti,bq27541";
+		reg = <0x55>;
+		power-supplies = <&pm8150b_charger>;
+	};
+};
+
 &i2c9 {
 	status = "okay";
 	clock-frequency = <400000>;
@@ -825,6 +859,11 @@
 		flash-max-microamp = <1000000>;
 		flash-max-timeout-us = <1280000>;
 	};
+};
+
+&ufs_mem_hc {
+	/* HS-G4: thousands of PHY and data link errors, then the link is lost. Same cap as the 7T. */
+	limit-hs-gear = <3>;
 };
 
 #include "sm8150-oneplus-guacamoleb-camera.dtsi"
