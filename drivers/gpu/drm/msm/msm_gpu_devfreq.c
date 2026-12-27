@@ -212,6 +212,7 @@ static void cancel_boost_work(struct msm_gpu_devfreq *df)
 {
 	hrtimer_cancel(&df->boost_work.timer);
 	kthread_cancel_work_sync(&df->boost_work.work);
+	dev_pm_qos_update_request(&df->boost_freq, 0);
 }
 
 void msm_devfreq_cleanup(struct msm_gpu *gpu)
