@@ -56,6 +56,11 @@
 		compatible = "magnachip,mxm1120-alert-slider";
 		reg = <0x0d>;
 		vdd-supply = <&vreg_l7c_3p0>;
+		interrupts-extended = <&tlmm 10 IRQ_TYPE_LEVEL_LOW>,
+				      <&tlmm 36 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-names = "up", "down";
+		pinctrl-names = "default";
+		pinctrl-0 = <&hotdogb_alert_slider_irq_default>;
 	};
 };
 
@@ -332,6 +337,13 @@
 		gpios = <80 GPIO_ACTIVE_HIGH>;
 		output-high;
 		line-name = "ts-reset";
+	};
+
+	hotdogb_alert_slider_irq_default: alert-slider-irq-default-state {
+		pins = "gpio10", "gpio36";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
 	};
 
 	panel_default: panel-default-state {
