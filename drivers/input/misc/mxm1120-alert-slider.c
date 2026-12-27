@@ -1,21 +1,30 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * MagnaChip MXM1120 Dual-Hall 3-Position Alert Slider driver (polled)
+ * MagnaChip MXM1120 Dual-Hall 3-Position Alert Slider driver
  *
  * Uses two MXM1120 10-bit Hall sensors on the same I2C bus:
  *   - Primary client at 0x0d ("up", DHALL_1)
  *   - Companion client at 0x0c ("down", DHALL_0)
  * Reports 3-position sound profile via ABS_SND_PROFILE (0=Silent, 1=Vibrate, 2=Ring).
+ *
+ * When both "up" and "down" interrupts are described in DT, the driver uses
+ * MXM1120 out-of-window threshold interrupts with zero periodic polling.
+ * Otherwise it falls back to input polling.
  */
 
+#include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/i2c.h>
 #include <linux/input.h>
+#include <linux/interrupt.h>
 #include <linux/kernel.h>
+#include <linux/minmax.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of_irq.h>
 #include <linux/regulator/consumer.h>
 
 #ifndef ABS_SND_PROFILE
@@ -29,17 +38,32 @@
 
 #define MXM1120_DOWN_ADDR	0x0c
 
+#define MXM1120_REG_PERSINT	0x00
 #define MXM1120_REG_INTSRS	0x01
+#define MXM1120_REG_LTHL	0x02
+#define MXM1120_REG_LTHH	0x03
+#define MXM1120_REG_HTHL	0x04
+#define MXM1120_REG_HTHH	0x05
 #define MXM1120_REG_SRST	0x07
 #define MXM1120_REG_OPF		0x08
 #define MXM1120_REG_DID		0x09
 #define MXM1120_REG_ST1		0x10
 
 #define MXM1120_DID_VAL		0x9c
-/* IRQ disabled, polling mode, 10-bit 0.068 mT/LSB */
-#define MXM1120_INTSRS_POLL	0x00
-/* 10 Hz continuous mode (low power) */
+/* PERSINT [7:4] = persistence count, [0] = INTCLR */
+#define MXM1120_PERSINT_COUNT_2	0x20
+#define MXM1120_PERSINT_INTCLR	BIT(0)
+/* INTSRS [7] = INTON, [4] = INT_TYP (0=outside window), [2:0] = SRS */
+#define MXM1120_INTSRS_IRQ_EN	BIT(7)
+#define MXM1120_INTSRS_SRS_0068	0x00
+/* 10 Hz continuous mode, 10-bit resolution (low power) */
 #define MXM1120_OPF_10HZ	0x11
+
+#define MXM1120_HALL_MIN	(-512)
+#define MXM1120_HALL_MAX	511
+#define MXM1120_HALL_WINDOW	22
+#define MXM1120_HALL_FAR_LIMIT	500
+#define MXM1120_MAX_IRQ_ERRORS	5
 
 #define MXM1120_DELTA_THRESH	30
 #define MXM1120_POLL_MS		250
@@ -51,12 +75,57 @@ struct mxm1120_slider {
 	struct i2c_client *up;
 	struct i2c_client *down;
 	struct input_dev *input;
+	struct mutex lock; /* serialize sensor reads, state, and window updates */
 	int last_pos;
+	int irq_up;
+	int irq_down;
+	int irq_errors;
+	bool irq_mode;
+	bool irq_disabled;
 };
 
 static void mxm1120_regulator_disable(void *data)
 {
 	regulator_disable(data);
+}
+
+static u8 mxm1120_threshold_msb(int value)
+{
+	/* Bits 9:8 of the signed 10-bit sample occupy bits 7:6. */
+	return (value & GENMASK(9, 8)) >> 2;
+}
+
+static int mxm1120_set_window(struct i2c_client *client, int low, int high)
+{
+	int ret;
+
+	low = clamp(low, MXM1120_HALL_MIN, MXM1120_HALL_MAX - 1);
+	high = clamp(high, low + 1, MXM1120_HALL_MAX);
+
+	ret = i2c_smbus_write_byte_data(client, MXM1120_REG_HTHH,
+					mxm1120_threshold_msb(high));
+	if (ret < 0)
+		return ret;
+	ret = i2c_smbus_write_byte_data(client, MXM1120_REG_HTHL, high & 0xff);
+	if (ret < 0)
+		return ret;
+	ret = i2c_smbus_write_byte_data(client, MXM1120_REG_LTHH,
+					mxm1120_threshold_msb(low));
+	if (ret < 0)
+		return ret;
+	ret = i2c_smbus_write_byte_data(client, MXM1120_REG_LTHL, low & 0xff);
+	if (ret < 0)
+		return ret;
+	ret = i2c_smbus_write_byte_data(client, MXM1120_REG_INTSRS,
+					MXM1120_INTSRS_IRQ_EN |
+					MXM1120_INTSRS_SRS_0068);
+	if (ret < 0)
+		return ret;
+
+	/* Persistence 2 samples (~200 ms at 10 Hz) and clear latched IRQ. */
+	return i2c_smbus_write_byte_data(client, MXM1120_REG_PERSINT,
+					 MXM1120_PERSINT_COUNT_2 |
+					 MXM1120_PERSINT_INTCLR);
 }
 
 static int mxm1120_init_sensor(struct i2c_client *client)
@@ -78,7 +147,14 @@ static int mxm1120_init_sensor(struct i2c_client *client)
 		return -ENODEV;
 	}
 
-	ret = i2c_smbus_write_byte_data(client, MXM1120_REG_INTSRS, MXM1120_INTSRS_POLL);
+	/* Start with IRQs masked and any stale latch cleared. */
+	ret = i2c_smbus_write_byte_data(client, MXM1120_REG_INTSRS,
+					MXM1120_INTSRS_SRS_0068);
+	if (ret < 0)
+		return ret;
+
+	ret = i2c_smbus_write_byte_data(client, MXM1120_REG_PERSINT,
+					MXM1120_PERSINT_INTCLR);
 	if (ret < 0)
 		return ret;
 
@@ -110,10 +186,10 @@ static int mxm1120_read_hall(struct i2c_client *client, s16 *out)
 	return 0;
 }
 
-static int mxm1120_update_state(struct mxm1120_slider *slider)
+static int mxm1120_update_state_locked(struct mxm1120_slider *slider)
 {
 	s16 up = 0, dn = 0, delta;
-	int pos, ret;
+	int pos, ret, err = 0;
 
 	ret = mxm1120_read_hall(slider->up, &up);
 	if (ret < 0) {
@@ -143,7 +219,64 @@ static int mxm1120_update_state(struct mxm1120_slider *slider)
 		input_sync(slider->input);
 	}
 
+	if (slider->irq_mode) {
+		int up_low = pos == SND_PROFILE_RING ? -MXM1120_HALL_FAR_LIMIT
+						     : up - MXM1120_HALL_WINDOW;
+		int up_high = pos == SND_PROFILE_RING ? MXM1120_HALL_FAR_LIMIT
+						      : up + MXM1120_HALL_WINDOW;
+		int dn_low = pos == SND_PROFILE_SILENT ? -MXM1120_HALL_FAR_LIMIT
+						       : dn - MXM1120_HALL_WINDOW;
+		int dn_high = pos == SND_PROFILE_SILENT ? MXM1120_HALL_FAR_LIMIT
+							: dn + MXM1120_HALL_WINDOW;
+
+		ret = mxm1120_set_window(slider->up, up_low, up_high);
+		err = mxm1120_set_window(slider->down, dn_low, dn_high);
+		if (ret || err) {
+			dev_err_ratelimited(slider->dev,
+					    "failed to arm IRQ window (up=%d down=%d)\n",
+					    ret, err);
+			return ret ?: err;
+		}
+	}
+
 	return 0;
+}
+
+static int mxm1120_update_state(struct mxm1120_slider *slider)
+{
+	int ret;
+
+	mutex_lock(&slider->lock);
+	ret = mxm1120_update_state_locked(slider);
+	mutex_unlock(&slider->lock);
+
+	return ret;
+}
+
+static irqreturn_t mxm1120_irq_thread(int irq, void *dev_id)
+{
+	struct mxm1120_slider *slider = dev_id;
+	int ret;
+
+	mutex_lock(&slider->lock);
+	ret = mxm1120_update_state_locked(slider);
+	if (ret) {
+		slider->irq_errors++;
+		if (!slider->irq_disabled &&
+		    slider->irq_errors >= MXM1120_MAX_IRQ_ERRORS) {
+			disable_irq_nosync(slider->irq_up);
+			disable_irq_nosync(slider->irq_down);
+			slider->irq_disabled = true;
+			dev_err(slider->dev,
+				"disabling alert slider IRQs after %d consecutive errors\n",
+				slider->irq_errors);
+		}
+	} else {
+		slider->irq_errors = 0;
+	}
+	mutex_unlock(&slider->lock);
+
+	return IRQ_HANDLED;
 }
 
 static void mxm1120_poll(struct input_dev *input)
@@ -151,6 +284,26 @@ static void mxm1120_poll(struct input_dev *input)
 	struct mxm1120_slider *slider = input_get_drvdata(input);
 
 	mxm1120_update_state(slider);
+}
+
+static int mxm1120_get_irqs(struct device *dev, struct mxm1120_slider *slider)
+{
+	int irq_up, irq_down;
+
+	irq_up = of_irq_get_byname(dev->of_node, "up");
+	if (irq_up == -EPROBE_DEFER)
+		return irq_up;
+	irq_down = of_irq_get_byname(dev->of_node, "down");
+	if (irq_down == -EPROBE_DEFER)
+		return irq_down;
+
+	if (irq_up > 0 && irq_down > 0) {
+		slider->irq_up = irq_up;
+		slider->irq_down = irq_down;
+		slider->irq_mode = true;
+	}
+
+	return 0;
 }
 
 static int mxm1120_probe(struct i2c_client *client)
@@ -167,6 +320,14 @@ static int mxm1120_probe(struct i2c_client *client)
 	slider->dev = dev;
 	slider->up = client;
 	slider->last_pos = -1;
+
+	ret = devm_mutex_init(dev, &slider->lock);
+	if (ret)
+		return ret;
+
+	ret = mxm1120_get_irqs(dev, slider);
+	if (ret)
+		return ret;
 
 	vdd = devm_regulator_get_optional(dev, "vdd");
 	if (IS_ERR(vdd)) {
@@ -212,14 +373,18 @@ static int mxm1120_probe(struct i2c_client *client)
 	input_set_abs_params(slider->input, ABS_SND_PROFILE,
 			     SND_PROFILE_SILENT, SND_PROFILE_RING, 0, 0);
 
-	ret = input_setup_polling(slider->input, mxm1120_poll);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to setup input polling\n");
+	if (!slider->irq_mode) {
+		ret = input_setup_polling(slider->input, mxm1120_poll);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to setup input polling\n");
 
-	input_set_poll_interval(slider->input, MXM1120_POLL_MS);
-	input_set_min_poll_interval(slider->input, MXM1120_POLL_MIN_MS);
-	input_set_max_poll_interval(slider->input, MXM1120_POLL_MAX_MS);
+		input_set_poll_interval(slider->input, MXM1120_POLL_MS);
+		input_set_min_poll_interval(slider->input, MXM1120_POLL_MIN_MS);
+		input_set_max_poll_interval(slider->input, MXM1120_POLL_MAX_MS);
+	}
 
+	/* Read initial position and, in IRQ mode, arm windows before requesting IRQs. */
 	ret = mxm1120_update_state(slider);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to read initial slider state\n");
@@ -228,9 +393,33 @@ static int mxm1120_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to register input device\n");
 
+	if (slider->irq_mode) {
+		ret = devm_request_threaded_irq(dev, slider->irq_up, NULL,
+						mxm1120_irq_thread,
+						IRQF_ONESHOT,
+						"mxm1120-up", slider);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to request up IRQ %d\n",
+					     slider->irq_up);
+
+		ret = devm_request_threaded_irq(dev, slider->irq_down, NULL,
+						mxm1120_irq_thread,
+						IRQF_ONESHOT,
+						"mxm1120-down", slider);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to request down IRQ %d\n",
+					     slider->irq_down);
+	}
+
 	i2c_set_clientdata(client, slider);
-	dev_info(dev, "MXM1120 dual-Hall alert slider ready (polled %dms)\n",
-		 MXM1120_POLL_MS);
+	if (slider->irq_mode)
+		dev_info(dev, "MXM1120 dual-Hall alert slider ready (IRQ %d/%d)\n",
+			 slider->irq_up, slider->irq_down);
+	else
+		dev_info(dev, "MXM1120 dual-Hall alert slider ready (polled %dms)\n",
+			 MXM1120_POLL_MS);
 
 	return 0;
 }
