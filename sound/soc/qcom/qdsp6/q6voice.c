@@ -76,6 +76,21 @@ static unsigned int tx_cal_delay_ms;
 module_param(tx_cal_delay_ms, uint, 0644);
 MODULE_PARM_DESC(tx_cal_delay_ms, "send tx_cal this long after the voice path started (0 = before)");
 
+/*
+ * A test knob for a quiet far end: digital gain on the voice RX path, Q13
+ * (8192 = unity), read when a voice session starts, 0 = send nothing. The
+ * phone's own calibration leaves these gain modules at unity and switched
+ * off. Held to +6 dB: it comes on top of the amplifier's level at the ear.
+ */
+#define Q6VOICE_RX_GAIN_MODULE	0x00010EF9
+#define Q6VOICE_PARAM_ENABLE	0x00010E00
+#define Q6VOICE_PARAM_GAIN	0x00010E13
+#define Q6VOICE_RX_GAIN_UNITY	0x2000
+#define Q6VOICE_RX_GAIN_MAX	0x4000
+static unsigned int rx_gain;
+module_param(rx_gain, uint, 0644);
+MODULE_PARM_DESC(rx_gain, "voice RX digital gain, Q13, 8192..16384 (0 = leave alone)");
+
 #define Q6VOICE_CAL_MAGIC	0x43563651	/* "Q6VC" */
 #define Q6VOICE_CAL_VERSION	1
 
@@ -187,6 +202,38 @@ static struct q6voice_session *session_create_v3(struct device *dev,
 				VSS_IVOCPROC_TOPOLOGY_ID_NONE, rx_topo);
 }
 
+static void q6voice_send_rx_gain(struct device *dev, struct q6voice_session *cvp)
+{
+	unsigned int gain = READ_ONCE(rx_gain);
+	struct {
+		__le32 module, param;
+		__le16 size, reserved;
+		__le32 value;
+	} __packed block[2];
+	int i, ret;
+
+	if (!gain)
+		return;
+	gain = clamp_t(unsigned int, gain, Q6VOICE_RX_GAIN_UNITY, Q6VOICE_RX_GAIN_MAX);
+
+	for (i = 0; i < ARRAY_SIZE(block); i++) {
+		block[i].module = cpu_to_le32(Q6VOICE_RX_GAIN_MODULE);
+		block[i].size = cpu_to_le16(sizeof(block[i].value));
+		block[i].reserved = 0;
+	}
+	/* the gain first, so that switching the module on is never louder than asked */
+	block[0].param = cpu_to_le32(Q6VOICE_PARAM_GAIN);
+	block[0].value = cpu_to_le32(gain);
+	block[1].param = cpu_to_le32(Q6VOICE_PARAM_ENABLE);
+	block[1].value = cpu_to_le32(1);
+
+	ret = q6cvp_set_params(cvp, (const u8 *)block, sizeof(block));
+	if (ret)
+		dev_warn(dev, "voice RX gain %#x refused: %d\n", gain, ret);
+	else
+		dev_info(dev, "voice RX gain %#x set\n", gain);
+}
+
 static int q6voice_path_start(struct q6voice_path *p)
 {
 	struct device *dev = p->v->dev;
@@ -236,6 +283,8 @@ static int q6voice_path_start(struct q6voice_path *p)
 		if (IS_ERR(cvp))
 			return PTR_ERR(cvp);
 		p->runtime->sessions[Q6VOICE_SERVICE_CVP] = cvp;
+		if (p->v->cvd_v2_3)
+			q6voice_send_rx_gain(dev, cvp);
 	}
 
 	ret = q6cvp_enable(cvp, true);
