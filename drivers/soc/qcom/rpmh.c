@@ -224,13 +224,22 @@ static int __fill_rpmh_msg(struct rpmh_request *req, enum rpmh_state state,
  *
  * Context: May sleep. Do not call from atomic contexts.
  *
- * Return: 0 on success, negative errno on failure
+ * Return: 0 on success, -EOPNOTSUPP if the RSC can't read, another negative
+ * errno on failure
  */
 int rpmh_read(const struct device *dev, struct tcs_cmd *cmd)
 {
 	DECLARE_COMPLETION_ONSTACK(compl);
 	DEFINE_RPMH_MSG_ONSTACK(dev, RPMH_ACTIVE_ONLY_STATE, &compl, rpm_msg);
+	struct rsc_drv *drv = ctrlr_to_drv(get_rpmh_ctrlr(dev));
 	int ret;
+
+	/*
+	 * The RSC of SM8150 never completes a read. The TCS stays busy, and
+	 * every later request times out as well.
+	 */
+	if (of_property_read_bool(drv->dev->of_node, "qcom,no-resource-read"))
+		return -EOPNOTSUPP;
 
 	ret = __fill_rpmh_msg(&rpm_msg, RPMH_ACTIVE_ONLY_STATE, cmd, 1, true);
 	if (ret)

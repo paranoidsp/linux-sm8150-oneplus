@@ -5116,6 +5116,7 @@
 				     <GIC_SPI 5 IRQ_TYPE_LEVEL_HIGH>;
 			qcom,tcs-offset = <0xd00>;
 			qcom,drv-id = <2>;
+			qcom,no-resource-read;
 			qcom,tcs-config = <ACTIVE_TCS  2>,
 					  <SLEEP_TCS   3>,
 					  <WAKE_TCS    3>,

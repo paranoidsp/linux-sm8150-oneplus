@@ -69,6 +69,12 @@ properties:
     description:
       The ID of the DRV in the RSC block that will be used by this controller.
 
+  qcom,no-resource-read:
+    type: boolean
+    description:
+      The RSC doesn't answer requests that read the state of a resource. A TCS
+      that sent one stays busy.
+
   qcom,tcs-config:
     $ref: /schemas/types.yaml#/definitions/uint32-matrix
     minItems: 4
