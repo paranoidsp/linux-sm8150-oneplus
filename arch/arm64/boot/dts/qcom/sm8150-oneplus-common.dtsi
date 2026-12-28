@@ -114,6 +114,18 @@
 	reg = <0x0 0xf2901000 0x0 0x200000>;
 };
 
+/*
+ * Upstream marks the crypto engine driver broken. Without a driver these two
+ * nodes would keep the interconnect providers waiting for their sync_state.
+ */
+&crypto {
+	status = "disabled";
+};
+
+&cryptobam {
+	status = "disabled";
+};
+
 &gpu {
 	status = "disabled";
 };
@@ -415,6 +427,11 @@
 			regulator-max-microvolt = <2856000>;
 		};
 	};
+};
+
+/* pm8150b.dtsi no longer says what feeds VBUS */
+&pm8150b_typec {
+	vdd-vbus-supply = <&pm8150b_vbus>;
 };
 
 &qupv3_id_1 {
