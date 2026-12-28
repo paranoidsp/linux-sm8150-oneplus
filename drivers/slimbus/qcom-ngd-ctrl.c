@@ -1891,6 +1891,15 @@ static void qcom_slim_ngd_remove(struct platform_device *pdev)
 	struct qcom_slim_ngd_ctrl *ctrl = platform_get_drvdata(pdev);
 
 	qcom_slim_ngd_stop_up_work(ctrl);
+
+	/* The clients still write to their devices while they are removed */
+	mutex_lock(&ctrl->ssr_lock);
+	if (ctrl->registered) {
+		slim_unregister_controller(&ctrl->ctrl);
+		ctrl->registered = false;
+	}
+	mutex_unlock(&ctrl->ssr_lock);
+
 	pm_runtime_dont_use_autosuspend(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
 	mutex_lock(&ctrl->ssr_lock);
