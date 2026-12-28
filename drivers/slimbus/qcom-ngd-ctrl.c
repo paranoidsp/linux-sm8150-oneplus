@@ -553,6 +553,12 @@ static u32 *qcom_slim_ngd_tx_msg_get(struct qcom_slim_ngd_ctrl *ctrl, int len,
 
 	spin_lock_irqsave(&ctrl->tx_buf_lock, flags);
 
+	/* Freed while the controller is suspended or failed to power up */
+	if (!ctrl->tx_base) {
+		spin_unlock_irqrestore(&ctrl->tx_buf_lock, flags);
+		return NULL;
+	}
+
 	if ((ctrl->tx_tail + 1) % QCOM_SLIM_NGD_DESC_NUM == ctrl->tx_head) {
 		spin_unlock_irqrestore(&ctrl->tx_buf_lock, flags);
 		return NULL;
@@ -877,6 +883,10 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 		 txn->mc <= SLIM_MSG_MC_RECONFIGURE_NOW))
 		return 0;
 
+	/* Before anything is written: the message buffer may be gone too */
+	if (READ_ONCE(ctrl->dsp_gone))
+		return -ESHUTDOWN;
+
 	if (txn->dt == SLIM_MSG_DEST_ENUMADDR)
 		return -EPROTONOSUPPORT;
 
@@ -958,9 +968,6 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 
 	if (txn->msg && txn->msg->wbuf)
 		memcpy(puc, txn->msg->wbuf, txn->msg->num_bytes);
-
-	if (READ_ONCE(ctrl->dsp_gone))
-		return -ESHUTDOWN;
 
 	mutex_lock(&ctrl->tx_lock);
 	if (READ_ONCE(ctrl->dsp_gone)) {
