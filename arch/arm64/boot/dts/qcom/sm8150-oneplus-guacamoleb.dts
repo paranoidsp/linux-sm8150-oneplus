@@ -882,6 +882,9 @@
 		cpu {
 			sound-dai = <&q6voicedai VOICEMMODE1>;
 		};
+	};
+};
+
 /*
  * Goodix optical fingerprint sensor under the panel, as in the stock overlay
  * of board 18857 (goodix_fp) and as johannSo describes it for the 7T Pro. Its
