@@ -154,6 +154,22 @@ static int wcd934x_bring_up(struct wcd934x_ddata *ddata)
 	return 0;
 }
 
+static void wcd934x_slim_status_down(struct slim_device *sdev)
+{
+	struct wcd934x_ddata *ddata = dev_get_drvdata(&sdev->dev);
+
+	mfd_remove_devices(&sdev->dev);
+
+	if (ddata->irq_data) {
+		devm_regmap_del_irq_chip(&sdev->dev, ddata->irq, ddata->irq_data);
+		ddata->irq_data = NULL;
+	}
+
+	if (!IS_ERR_OR_NULL(ddata->regmap))
+		regmap_exit(ddata->regmap);
+	ddata->regmap = NULL;
+}
+
 static int wcd934x_slim_status_up(struct slim_device *sdev)
 {
 	struct device *dev = &sdev->dev;
@@ -201,7 +217,7 @@ static int wcd934x_slim_status(struct slim_device *sdev,
 	case SLIM_DEVICE_STATUS_UP:
 		return wcd934x_slim_status_up(sdev);
 	case SLIM_DEVICE_STATUS_DOWN:
-		mfd_remove_devices(&sdev->dev);
+		wcd934x_slim_status_down(sdev);
 		break;
 	default:
 		return -EINVAL;
@@ -281,8 +297,9 @@ static void wcd934x_slim_remove(struct slim_device *sdev)
 {
 	struct wcd934x_ddata *ddata = dev_get_drvdata(&sdev->dev);
 
+	/* The children and the interrupt chip still write to the codec */
+	wcd934x_slim_status_down(sdev);
 	regulator_bulk_disable(WCD934X_MAX_SUPPLY, ddata->supplies);
-	mfd_remove_devices(&sdev->dev);
 }
 
 static const struct slim_device_id wcd934x_slim_id[] = {
