@@ -181,6 +181,8 @@ struct qcom_slim_ngd_ctrl {
 	spinlock_t tx_buf_lock;
 	struct mutex tx_lock;
 	struct mutex ssr_lock;
+	/* The DSP is gone: set on its way down, cleared before it is powered up */
+	bool dsp_gone;
 	struct notifier_block nb;
 	void *notifier;
 	struct pdr_handle *pdr;
@@ -957,11 +959,11 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 	if (txn->msg && txn->msg->wbuf)
 		memcpy(puc, txn->msg->wbuf, txn->msg->num_bytes);
 
-	if (READ_ONCE(ctrl->state) == QCOM_SLIM_NGD_CTRL_DOWN)
+	if (READ_ONCE(ctrl->dsp_gone))
 		return -ESHUTDOWN;
 
 	mutex_lock(&ctrl->tx_lock);
-	if (READ_ONCE(ctrl->state) == QCOM_SLIM_NGD_CTRL_DOWN) {
+	if (READ_ONCE(ctrl->dsp_gone)) {
 		mutex_unlock(&ctrl->tx_lock);
 		return -ESHUTDOWN;
 	}
@@ -1497,6 +1499,8 @@ static int qcom_slim_ngd_enable(struct qcom_slim_ngd_ctrl *ctrl, bool enable)
 				ret, ctrl->state);
 			return ret;
 		}
+		/* The capability message has to go out while the state is still down */
+		WRITE_ONCE(ctrl->dsp_gone, false);
 		/* controller state should be in sync with framework state */
 		complete(&ctrl->qmi.qmi_comp);
 		if (!pm_runtime_enabled(ctrl->ctrl.dev) ||
@@ -1643,7 +1647,8 @@ static int qcom_slim_ngd_ssr_pdr_notify(struct qcom_slim_ngd_ctrl *ctrl,
 	case SERVREG_SERVICE_STATE_DOWN:
 		if (ctrl->state != QCOM_SLIM_NGD_CTRL_DOWN) {
 			pm_runtime_get_noresume(ctrl->ctrl.dev);
-			WRITE_ONCE(ctrl->state, QCOM_SLIM_NGD_CTRL_DOWN);
+			ctrl->state = QCOM_SLIM_NGD_CTRL_DOWN;
+			WRITE_ONCE(ctrl->dsp_gone, true);
 			qcom_slim_ngd_down(ctrl);
 			qcom_slim_ngd_exit_dma(ctrl);
 		}
