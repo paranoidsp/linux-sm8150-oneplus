@@ -402,9 +402,6 @@ static int mxm1120_probe(struct i2c_client *client)
 		return ret;
 
 	INIT_DELAYED_WORK(&slider->poll_work, mxm1120_fallback_poll_work);
-	ret = devm_add_action_or_reset(dev, mxm1120_cancel_poll_work, slider);
-	if (ret)
-		return ret;
 
 	ret = mxm1120_get_irqs(dev, slider);
 	if (ret)
@@ -473,6 +470,11 @@ static int mxm1120_probe(struct i2c_client *client)
 	ret = input_register_device(slider->input);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to register input device\n");
+
+	/* Register after input_register_device() and before IRQs so devm unwinds IRQs -> poll_work -> input. */
+	ret = devm_add_action_or_reset(dev, mxm1120_cancel_poll_work, slider);
+	if (ret)
+		return ret;
 
 	if (slider->irq_mode) {
 		ret = devm_request_threaded_irq(dev, slider->irq_up, NULL,
