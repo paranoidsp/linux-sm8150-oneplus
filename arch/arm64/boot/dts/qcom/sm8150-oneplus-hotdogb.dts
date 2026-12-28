@@ -874,3 +874,6 @@
 &mdss_dp_out {
 	data-lanes = <0 1>;
 };
+
+/* Call sound to a Bluetooth headset over the second SLIMbus */
+#include "sm8150-oneplus-btaudio.dtsi"

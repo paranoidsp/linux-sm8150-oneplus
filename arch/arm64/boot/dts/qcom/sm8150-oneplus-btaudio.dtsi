@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
- * Test only: call sound to a Bluetooth headset over the second SLIMbus.
- * Included by the -btaudio device trees, not by the regular ones.
+ * Call sound to a Bluetooth headset over the second SLIMbus, for the
+ * OnePlus 7 and 7T.
  */
 
 &bluetooth {
