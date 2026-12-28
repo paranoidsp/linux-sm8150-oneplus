@@ -168,6 +168,8 @@ struct qcom_slim_ngd_ctrl {
 	void *notifier;
 	struct pdr_handle *pdr;
 	enum qcom_slim_ngd_state state;
+	bool registered;
+	bool removing;
 	dma_addr_t rx_phys_base;
 	dma_addr_t tx_phys_base;
 	void *rx_base;
@@ -1347,7 +1349,12 @@ static int qcom_slim_ngd_runtime_resume(struct device *dev)
 static int qcom_slim_ngd_enable(struct qcom_slim_ngd_ctrl *ctrl, bool enable)
 {
 	if (enable) {
-		int ret = qcom_slim_qmi_init(ctrl, false);
+		int ret;
+
+		if (ctrl->registered)
+			return 0;
+
+		ret = qcom_slim_qmi_init(ctrl, false);
 
 		if (ret) {
 			dev_err(ctrl->dev, "qmi init fail, ret:%d, state:%d\n",
@@ -1371,10 +1378,14 @@ static int qcom_slim_ngd_enable(struct qcom_slim_ngd_ctrl *ctrl, bool enable)
 			return ret;
 		}
 
+		ctrl->registered = true;
 		dev_info(ctrl->dev, "SLIM controller Registered\n");
 	} else {
 		qcom_slim_qmi_exit(ctrl);
-		slim_unregister_controller(&ctrl->ctrl);
+		if (ctrl->registered) {
+			slim_unregister_controller(&ctrl->ctrl);
+			ctrl->registered = false;
+		}
 	}
 
 	return 0;
@@ -1480,7 +1491,8 @@ static void qcom_slim_ngd_up_worker(struct work_struct *work)
 	}
 
 	mutex_lock(&ctrl->ssr_lock);
-	qcom_slim_ngd_enable(ctrl, true);
+	if (!READ_ONCE(ctrl->removing) && ctrl->ctrl.dev)
+		qcom_slim_ngd_enable(ctrl, true);
 	mutex_unlock(&ctrl->ssr_lock);
 }
 
@@ -1492,7 +1504,7 @@ static int qcom_slim_ngd_ssr_pdr_notify(struct qcom_slim_ngd_ctrl *ctrl,
 	case SERVREG_SERVICE_STATE_DOWN:
 		/* Make sure the last dma xfer is finished */
 		mutex_lock(&ctrl->tx_lock);
-		if (ctrl->state != QCOM_SLIM_NGD_CTRL_DOWN) {
+		if (ctrl->state != QCOM_SLIM_NGD_CTRL_DOWN && ctrl->ctrl.dev) {
 			pm_runtime_get_noresume(ctrl->ctrl.dev);
 			WRITE_ONCE(ctrl->state, QCOM_SLIM_NGD_CTRL_DOWN);
 			qcom_slim_ngd_down(ctrl);
@@ -1502,7 +1514,8 @@ static int qcom_slim_ngd_ssr_pdr_notify(struct qcom_slim_ngd_ctrl *ctrl,
 		break;
 	case QCOM_SSR_AFTER_POWERUP:
 	case SERVREG_SERVICE_STATE_UP:
-		schedule_work(&ctrl->ngd_up_work);
+		if (!READ_ONCE(ctrl->removing))
+			schedule_work(&ctrl->ngd_up_work);
 		break;
 	default:
 		break;
@@ -1566,6 +1579,7 @@ static int of_qcom_slim_ngd_register(struct device *parent,
 
 		ret = platform_device_add(ngd->pdev);
 		if (ret) {
+			ctrl->ngd = NULL;
 			platform_device_put(ngd->pdev);
 			kfree(ngd);
 			return ret;
@@ -1586,6 +1600,8 @@ static int qcom_slim_ngd_probe(struct platform_device *pdev)
 	int ret;
 
 	ctrl->ctrl.dev = dev;
+	reinit_completion(&ctrl->qmi_up);
+	WRITE_ONCE(ctrl->removing, false);
 
 	platform_set_drvdata(pdev, ctrl);
 	pm_runtime_use_autosuspend(dev);
@@ -1596,7 +1612,7 @@ static int qcom_slim_ngd_probe(struct platform_device *pdev)
 	ret = qcom_slim_ngd_qmi_svc_event_init(ctrl);
 	if (ret) {
 		dev_err(&pdev->dev, "QMI service registration failed:%d", ret);
-		return ret;
+		goto pm_err;
 	}
 
 	ctrl->mwq = create_singlethread_workqueue("ngd_master");
@@ -1609,8 +1625,18 @@ static int qcom_slim_ngd_probe(struct platform_device *pdev)
 	return 0;
 wq_err:
 	qcom_slim_ngd_qmi_svc_event_deinit(&ctrl->qmi);
-	if (ctrl->mwq)
-		destroy_workqueue(ctrl->mwq);
+pm_err:
+	WRITE_ONCE(ctrl->removing, true);
+	complete_all(&ctrl->qmi_up);
+	cancel_work_sync(&ctrl->ngd_up_work);
+	mutex_lock(&ctrl->tx_lock);
+	mutex_lock(&ctrl->ssr_lock);
+	ctrl->ctrl.dev = NULL;
+	mutex_unlock(&ctrl->ssr_lock);
+	mutex_unlock(&ctrl->tx_lock);
+	pm_runtime_put_noidle(dev);
+	pm_runtime_dont_use_autosuspend(dev);
+	pm_runtime_disable(dev);
 
 	return ret;
 }
@@ -1687,38 +1713,69 @@ static int qcom_slim_ngd_ctrl_probe(struct platform_device *pdev)
 		goto err_pdr_lookup;
 	}
 
-	platform_driver_register(&qcom_slim_ngd_driver);
-	return of_qcom_slim_ngd_register(dev, ctrl);
+	ret = platform_driver_register(&qcom_slim_ngd_driver);
+	if (ret)
+		goto err_pdr_lookup;
 
-err_pdr_alloc:
-	qcom_unregister_ssr_notifier(ctrl->notifier, &ctrl->nb);
+	ret = of_qcom_slim_ngd_register(dev, ctrl);
+	if (ret)
+		goto err_ngd_reg;
 
+	return 0;
+
+err_ngd_reg:
+	platform_driver_unregister(&qcom_slim_ngd_driver);
 err_pdr_lookup:
 	pdr_handle_release(ctrl->pdr);
+err_pdr_alloc:
+	WRITE_ONCE(ctrl->removing, true);
+	qcom_unregister_ssr_notifier(ctrl->notifier, &ctrl->nb);
+	complete_all(&ctrl->qmi_up);
+	cancel_work_sync(&ctrl->ngd_up_work);
 
 	return ret;
 }
 
 static void qcom_slim_ngd_ctrl_remove(struct platform_device *pdev)
 {
+	struct qcom_slim_ngd_ctrl *ctrl = platform_get_drvdata(pdev);
+
+	WRITE_ONCE(ctrl->removing, true);
+	pdr_handle_release(ctrl->pdr);
+	qcom_unregister_ssr_notifier(ctrl->notifier, &ctrl->nb);
+	complete_all(&ctrl->qmi_up);
+	cancel_work_sync(&ctrl->ngd_up_work);
+	if (ctrl->ngd)
+		platform_device_unregister(ctrl->ngd->pdev);
+	cancel_work_sync(&ctrl->m_work);
 	platform_driver_unregister(&qcom_slim_ngd_driver);
+	kfree(ctrl->ngd);
+	ctrl->ngd = NULL;
 }
 
 static void qcom_slim_ngd_remove(struct platform_device *pdev)
 {
 	struct qcom_slim_ngd_ctrl *ctrl = platform_get_drvdata(pdev);
 
+	WRITE_ONCE(ctrl->removing, true);
+	complete_all(&ctrl->qmi_up);
 	pm_runtime_disable(&pdev->dev);
-	pdr_handle_release(ctrl->pdr);
-	qcom_unregister_ssr_notifier(ctrl->notifier, &ctrl->nb);
+
+	mutex_lock(&ctrl->tx_lock);
+	mutex_lock(&ctrl->ssr_lock);
+	WRITE_ONCE(ctrl->state, QCOM_SLIM_NGD_CTRL_DOWN);
 	qcom_slim_ngd_enable(ctrl, false);
+	ctrl->ctrl.dev = NULL;
+	mutex_unlock(&ctrl->ssr_lock);
+	mutex_unlock(&ctrl->tx_lock);
+
+	cancel_work_sync(&ctrl->ngd_up_work);
 	qcom_slim_ngd_exit_dma(ctrl);
 	qcom_slim_ngd_qmi_svc_event_deinit(&ctrl->qmi);
-	if (ctrl->mwq)
+	if (ctrl->mwq) {
 		destroy_workqueue(ctrl->mwq);
-
-	kfree(ctrl->ngd);
-	ctrl->ngd = NULL;
+		ctrl->mwq = NULL;
+	}
 }
 
 static int __maybe_unused qcom_slim_ngd_runtime_idle(struct device *dev)
