@@ -867,3 +867,20 @@
 };
 
 #include "sm8150-oneplus-guacamoleb-camera.dtsi"
+
+/* Call sound to a Bluetooth headset over the second SLIMbus */
+#include "sm8150-oneplus-btaudio.dtsi"
+
+/*
+ * The OnePlus 7 has no call support yet. This voice PCM lets the voice path to a headset be opened without a call. Keep it
+ * last, so that the numbers of the other PCMs don't move.
+ */
+&sound {
+	voicemmode1-dai-link {
+		link-name = "VoiceMMode1";
+
+		cpu {
+			sound-dai = <&q6voicedai VOICEMMODE1>;
+		};
+	};
+};
