@@ -275,7 +275,8 @@ static int sofef03f_m_probe(struct mipi_dsi_device *dsi)
 
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
-	dsi->mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS | MIPI_DSI_MODE_NO_EOT_PACKET;
+	dsi->mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS | MIPI_DSI_MODE_NO_EOT_PACKET |
+			  MIPI_DSI_MODE_DSC_ALL_SLICES_IN_PKT;
 	dsi->hs_rate = 1100000000;
 
 	ctx->dsc.dsc_version_major = 1;
@@ -287,7 +288,6 @@ static int sofef03f_m_probe(struct mipi_dsi_device *dsi)
 	ctx->dsc.bits_per_pixel = 8 << 4;
 	ctx->dsc.block_pred_enable = true;
 	dsi->dsc = &ctx->dsc;
-	dsi->dsc_slice_per_packet = 2;
 
 	ctx->panel.prepare_prev_first = true;
 	drm_panel_add(&ctx->panel);
