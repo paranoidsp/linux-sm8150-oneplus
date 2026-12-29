@@ -418,7 +418,8 @@ static int qcom_glink_tx(struct qcom_glink *glink,
 		spin_unlock_irqrestore(&glink->tx_lock, flags);
 
 		wait_event_timeout(glink->tx_avail_notify,
-				   qcom_glink_tx_avail(glink) >= tlen, 10 * HZ);
+				   qcom_glink_tx_avail(glink) >= tlen ||
+				   READ_ONCE(glink->abort_tx), 10 * HZ);
 
 		spin_lock_irqsave(&glink->tx_lock, flags);
 
@@ -2034,18 +2035,22 @@ static int qcom_glink_remove_device(struct device *dev, void *data)
 	return 0;
 }
 
-void qcom_glink_native_remove(struct qcom_glink *glink)
+/**
+ * qcom_glink_native_abort_tx() - fail all current and future sends
+ * @glink:	qcom_glink context handle
+ *
+ * For a remote that is gone. The state is final for this @glink: a remote that
+ * is started again gets a new one.
+ */
+void qcom_glink_native_abort_tx(struct qcom_glink *glink)
 {
 	struct glink_channel *channel;
 	unsigned long flags;
 	int cid;
-	int ret;
-
-	qcom_glink_cancel_rx_work(glink);
 
 	/* Fail all attempts at sending messages */
 	spin_lock_irqsave(&glink->tx_lock, flags);
-	glink->abort_tx = true;
+	WRITE_ONCE(glink->abort_tx, true);
 	wake_up_all(&glink->tx_avail_notify);
 	spin_unlock_irqrestore(&glink->tx_lock, flags);
 
@@ -2054,6 +2059,18 @@ void qcom_glink_native_remove(struct qcom_glink *glink)
 	idr_for_each_entry(&glink->lcids, channel, cid)
 		qcom_glink_intent_req_abort(channel);
 	spin_unlock_irqrestore(&glink->idr_lock, flags);
+}
+EXPORT_SYMBOL_GPL(qcom_glink_native_abort_tx);
+
+void qcom_glink_native_remove(struct qcom_glink *glink)
+{
+	struct glink_channel *channel;
+	int cid;
+	int ret;
+
+	qcom_glink_cancel_rx_work(glink);
+
+	qcom_glink_native_abort_tx(glink);
 
 	ret = device_for_each_child(glink->dev, NULL, qcom_glink_remove_device);
 	if (ret)
