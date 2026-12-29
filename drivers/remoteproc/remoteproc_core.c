@@ -1884,6 +1884,16 @@ static void rproc_crash_uevent(struct rproc *rproc)
 	kfree(envp[1]);
 }
 
+static void rproc_crashed_subdevices(struct rproc *rproc)
+{
+	struct rproc_subdev *subdev;
+
+	list_for_each_entry_reverse(subdev, &rproc->subdevs, node) {
+		if (subdev->crashed)
+			subdev->crashed(subdev);
+	}
+}
+
 /**
  * rproc_crash_handler_work() - handle a crash
  * @work: work treating the crash
@@ -1920,6 +1930,14 @@ static void rproc_crash_handler_work(struct work_struct *work)
 	rproc->state = RPROC_CRASHED;
 	dev_err(dev, "handling crash #%u in %s\n", ++rproc->crash_cnt,
 		rproc->name);
+
+	/*
+	 * Without recovery nothing stops the subdevices, and whoever talks to
+	 * the dead processor would wait for it. Under the lock, so that a
+	 * recovery requested by hand can't remove them meanwhile.
+	 */
+	if (rproc->recovery_disabled)
+		rproc_crashed_subdevices(rproc);
 
 	mutex_unlock(&rproc->lock);
 

@@ -308,6 +308,8 @@ struct rproc {
  * @start: start function, called after the rproc has been started
  * @stop: stop function, called before the rproc is stopped; the @crashed
  *	    parameter indicates if this originates from a recovery
+ * @crashed: crashed function, called with the rproc lock held when the rproc has
+ *	     crashed and recovery is disabled: @stop doesn't follow by itself
  * @unprepare: unprepare function, called after the rproc has been stopped
  */
 struct rproc_subdev {
@@ -316,6 +318,7 @@ struct rproc_subdev {
 	int (*prepare)(struct rproc_subdev *subdev);
 	int (*start)(struct rproc_subdev *subdev);
 	void (*stop)(struct rproc_subdev *subdev, bool crashed);
+	void (*crashed)(struct rproc_subdev *subdev);
 	void (*unprepare)(struct rproc_subdev *subdev);
 };
 
