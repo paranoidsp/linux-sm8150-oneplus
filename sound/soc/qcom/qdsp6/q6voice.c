@@ -83,6 +83,8 @@ MODULE_PARM_DESC(tx_cal_delay_ms, "send tx_cal this long after the voice path st
  * off. Held to +6 dB: it comes on top of the amplifier's level at the ear.
  */
 #define Q6VOICE_RX_GAIN_MODULE	0x00010EF9
+#define Q6VOICE_RX_GAIN_MODULE2	0x00010EFA
+#define Q6VOICE_RX_VOL_MODULE	0x00010F20	/* always on: has no enable parameter */
 #define Q6VOICE_PARAM_ENABLE	0x00010E00
 #define Q6VOICE_PARAM_GAIN	0x00010E13
 #define Q6VOICE_RX_GAIN_UNITY	0x2000
@@ -90,6 +92,11 @@ MODULE_PARM_DESC(tx_cal_delay_ms, "send tx_cal this long after the voice path st
 static unsigned int rx_gain;
 module_param(rx_gain, uint, 0644);
 MODULE_PARM_DESC(rx_gain, "voice RX digital gain, Q13, 8192..16384 (0 = leave alone)");
+
+/* Which of these the default RX topology holds is not documented: ask it. Only ever one of them gets the gain. */
+static unsigned int rx_gain_module = Q6VOICE_RX_GAIN_MODULE;
+module_param(rx_gain_module, uint, 0644);
+MODULE_PARM_DESC(rx_gain_module, "module that rx_gain goes to: 0x10ef9 (default), 0x10efa or 0x10f20");
 
 #define Q6VOICE_CAL_MAGIC	0x43563651	/* "Q6VC" */
 #define Q6VOICE_CAL_VERSION	1
@@ -202,22 +209,37 @@ static struct q6voice_session *session_create_v3(struct device *dev,
 				VSS_IVOCPROC_TOPOLOGY_ID_NONE, rx_topo);
 }
 
-static void q6voice_send_rx_gain(struct device *dev, struct q6voice_session *cvp)
+/* Returns 0 if there was nothing to send or the DSP took it */
+static int q6voice_send_rx_gain(struct device *dev, struct q6voice_session *cvp)
 {
 	unsigned int gain = READ_ONCE(rx_gain);
+	unsigned int module = READ_ONCE(rx_gain_module);
 	struct {
 		__le32 module, param;
 		__le16 size, reserved;
 		__le32 value;
 	} __packed block[2];
-	int i, ret;
+	int i, n, ret;
 
 	if (!gain)
-		return;
+		return 0;
 	gain = clamp_t(unsigned int, gain, Q6VOICE_RX_GAIN_UNITY, Q6VOICE_RX_GAIN_MAX);
 
-	for (i = 0; i < ARRAY_SIZE(block); i++) {
-		block[i].module = cpu_to_le32(Q6VOICE_RX_GAIN_MODULE);
+	switch (module) {
+	case Q6VOICE_RX_GAIN_MODULE:
+	case Q6VOICE_RX_GAIN_MODULE2:
+		n = 2;
+		break;
+	case Q6VOICE_RX_VOL_MODULE:
+		n = 1;
+		break;
+	default:
+		dev_warn(dev, "voice RX gain: %#x is not a gain module\n", module);
+		return 0;
+	}
+
+	for (i = 0; i < n; i++) {
+		block[i].module = cpu_to_le32(module);
 		block[i].size = cpu_to_le16(sizeof(block[i].value));
 		block[i].reserved = 0;
 	}
@@ -227,17 +249,21 @@ static void q6voice_send_rx_gain(struct device *dev, struct q6voice_session *cvp
 	block[1].param = cpu_to_le32(Q6VOICE_PARAM_ENABLE);
 	block[1].value = cpu_to_le32(1);
 
-	ret = q6cvp_set_params(cvp, (const u8 *)block, sizeof(block));
+	ret = q6cvp_set_params(cvp, (const u8 *)block, n * sizeof(block[0]));
 	if (ret)
-		dev_warn(dev, "voice RX gain %#x refused: %d\n", gain, ret);
+		dev_warn(dev, "voice RX gain %#x to module %#x refused: %d\n",
+			 gain, module, ret);
 	else
-		dev_info(dev, "voice RX gain %#x set\n", gain);
+		dev_info(dev, "voice RX gain %#x set in module %#x\n", gain, module);
+
+	return ret;
 }
 
 static int q6voice_path_start(struct q6voice_path *p)
 {
 	struct device *dev = p->v->dev;
 	struct q6voice_session *mvm, *cvs, *cvp;
+	bool retry_rx_gain = false;
 	int ret;
 
 	dev_dbg(dev, "start path %d\n", p->type);
@@ -284,7 +310,7 @@ static int q6voice_path_start(struct q6voice_path *p)
 			return PTR_ERR(cvp);
 		p->runtime->sessions[Q6VOICE_SERVICE_CVP] = cvp;
 		if (p->v->cvd_v2_3)
-			q6voice_send_rx_gain(dev, cvp);
+			retry_rx_gain = q6voice_send_rx_gain(dev, cvp);
 	}
 
 	ret = q6cvp_enable(cvp, true);
@@ -313,6 +339,10 @@ static int q6voice_path_start(struct q6voice_path *p)
 		dev_err(dev, "failed to start voice: %d\n", ret);
 		goto start_err;
 	}
+
+	/* Some modules take parameters only once the path runs */
+	if (retry_rx_gain)
+		q6voice_send_rx_gain(dev, cvp);
 
 	if (p->v->cvd_v2_3 && READ_ONCE(tx_cal_delay_ms) &&
 	    p->runtime->tx_topo != VSS_IVOCPROC_TOPOLOGY_ID_NONE) {
