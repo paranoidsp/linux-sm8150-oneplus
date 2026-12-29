@@ -377,6 +377,19 @@ err_put_dev:
 }
 EXPORT_SYMBOL_GPL(qcom_glink_smem_register);
 
+/**
+ * qcom_glink_smem_abort_tx() - fail all sends on an edge whose remote crashed
+ * @smem:	the edge
+ *
+ * The edge stays registered until qcom_glink_smem_unregister().
+ */
+void qcom_glink_smem_abort_tx(struct qcom_glink_smem *smem)
+{
+	dev_warn(&smem->dev, "remote crashed, refusing messages to it\n");
+	qcom_glink_native_abort_tx(smem->glink);
+}
+EXPORT_SYMBOL_GPL(qcom_glink_smem_abort_tx);
+
 void qcom_glink_smem_unregister(struct qcom_glink_smem *smem)
 {
 	struct qcom_glink *glink = smem->glink;
