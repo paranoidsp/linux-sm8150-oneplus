@@ -660,6 +660,14 @@ static int tfa98xx_create_controls(struct tfa98xx *tfa98xx)
 	 *	- Stop control on TFA1 devices
 	 */
 
+	/*
+	 * The card comes up again after the audio DSP has restarted. The lists
+	 * are static: with the old entries in them no profile counts as new,
+	 * the control then has none and its info returns -EINVAL.
+	 */
+	INIT_LIST_HEAD(&profile_list);
+	tfa98xx_mixer_profile = 0;
+
 	nr_controls = 2; /* Profile and stop control */
 
 	if (tfa98xx->flags & TFA98XX_FLAG_CALIBRATION_CTL)
