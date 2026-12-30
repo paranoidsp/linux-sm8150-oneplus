@@ -3022,6 +3022,17 @@ static int wcd934x_comp_probe(struct snd_soc_component *component)
 	for (i = 0; i < NUM_CODEC_DAIS; i++)
 		INIT_LIST_HEAD(&wcd->dai[i].slim_ch_list);
 
+	/*
+	 * The card may be bound again on the same codec device, after the audio
+	 * DSP has restarted. The ports then still hang in the lists of the old
+	 * card and count as busy.
+	 */
+	for (i = 0; i < WCD934X_RX_MAX; i++)
+		INIT_LIST_HEAD(&wcd->rx_chs[i].list);
+	for (i = 0; i < WCD934X_TX_MAX; i++)
+		INIT_LIST_HEAD(&wcd->tx_chs[i].list);
+	memset(wcd->rx_port_value, 0, sizeof(wcd->rx_port_value));
+	memset(wcd->tx_port_value, 0, sizeof(wcd->tx_port_value));
 
 	ret = wcd934x_init_dmic(component);
 	if (ret) {
