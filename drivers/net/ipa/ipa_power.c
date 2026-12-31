@@ -39,6 +39,7 @@
  * @dev:		IPA device pointer
  * @core:		IPA core clock
  * @qmp:		QMP handle for AOSS communication
+ * @keep_clock:		Core clock stays on until power is next enabled
  * @interconnect_count:	Number of elements in interconnect[]
  * @interconnect:	Interconnect array
  */
@@ -46,6 +47,7 @@ struct ipa_power {
 	struct device *dev;
 	struct clk *core;
 	struct qmp *qmp;
+	bool keep_clock;
 	u32 interconnect_count;
 	struct icc_bulk_data interconnect[] __counted_by(interconnect_count);
 };
@@ -101,6 +103,12 @@ static int ipa_power_enable(struct ipa *ipa)
 	if (ret)
 		return ret;
 
+	/* The clock was left on by ipa_suspend() */
+	if (power->keep_clock) {
+		power->keep_clock = false;
+		return 0;
+	}
+
 	ret = clk_prepare_enable(power->core);
 	if (ret) {
 		dev_err(power->dev, "error %d enabling core clock\n", ret);
@@ -116,7 +124,8 @@ static void ipa_power_disable(struct ipa *ipa)
 {
 	struct ipa_power *power = ipa->power;
 
-	clk_disable_unprepare(power->core);
+	if (!power->keep_clock)
+		clk_disable_unprepare(power->core);
 
 	icc_bulk_disable(power->interconnect_count, power->interconnect);
 }
@@ -157,6 +166,8 @@ static int ipa_runtime_resume(struct device *dev)
 static int ipa_suspend(struct device *dev)
 {
 	struct ipa *ipa = dev_get_drvdata(dev);
+	struct ipa_power *power = ipa->power;
+	int ret;
 
 	/* Increment the disable depth to ensure that the IRQ won't
 	 * be re-enabled until the matching _enable call in
@@ -169,7 +180,19 @@ static int ipa_suspend(struct device *dev)
 	 */
 	ipa_interrupt_irq_disable(ipa);
 
-	return pm_runtime_force_suspend(dev);
+	/* On SM8150 (IPA v4.1) the SoC sometimes resets when the core clock
+	 * vote is dropped in system suspend while the modem has a data
+	 * connection open, so leave the clock on.  If the IPA is runtime
+	 * suspended already, there is no vote to keep.
+	 */
+	if (!pm_runtime_status_suspended(dev))
+		power->keep_clock = ipa->version == IPA_VERSION_4_1;
+
+	ret = pm_runtime_force_suspend(dev);
+	if (ret)
+		power->keep_clock = false;
+
+	return ret;
 }
 
 static int ipa_resume(struct device *dev)
